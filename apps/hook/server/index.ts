@@ -915,7 +915,7 @@ async function resolveCliReviewOpenState(
   options: {
     isPRMode: boolean;
     isWorkspace: boolean;
-    providerId?: "git" | "gitbutler" | "jj" | "p4";
+    providerId?: "git" | "gitbutler" | "jj" | "p4" | "hg";
     resolvedDefaultDiffType: DiffType;
     cwd?: string;
   },
@@ -1810,6 +1810,7 @@ if (args[0] === "sessions") {
         | "gitbutler"
         | "jj"
         | "p4"
+        | "hg"
         | undefined;
       const openState = await resolveCliReviewOpenState(reviewArgs, {
         isPRMode: false,
@@ -2908,6 +2909,7 @@ if (args[0] === "sessions") {
         | "gitbutler"
         | "jj"
         | "p4"
+        | "hg"
         | undefined;
       const openState = await resolveCliReviewOpenState(reviewArgs, {
         isPRMode: false,
