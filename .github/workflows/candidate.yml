@@ -133,11 +133,11 @@ jobs:
           base=$(jq -r .upstreamSha "$RUNNER_TEMP/fork-manifest.json")
           plan="$RUNNER_TEMP/affected.json"
           required=(
-            apps/pi-extension/server/{agent-terminal,annotate-fixed-port}.test.ts
-            apps/hook/server/{review-directory,review-gate-cli}.test.ts
+            apps/pi-extension/server/{agent-terminal,annotate-fixed-port,review-agent-gone}.test.ts
+            apps/hook/server/{review-directory,review-gate-cli,review-t3-wake}.test.ts
             apps/pi-extension/{server,nonblocking-plan-review,plannotator-tool,review-args-parity,stale-ctx,todo-provider-sync}.test.ts
             packages/review-editor/App.decisionControl.test.tsx
-            packages/server/{feedback-archive,review-approval-notes,review-image-modes,review-progress,vcs}.test.ts
+            packages/server/{feedback-archive,review-agent-gone,review-approval-notes,review-image-modes,review-progress,vcs}.test.ts
             packages/shared/{vcs-core,review-args,review-open-state,review-core,plannotator-tool,plannotator-tool-tailscale,pr-stack}.test.ts
           )
           if [[ $(jq -r .variant "$RUNNER_TEMP/fork-manifest.json") == external-plan ]]; then
