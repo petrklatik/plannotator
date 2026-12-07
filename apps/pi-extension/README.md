@@ -161,6 +161,12 @@ The submit tool does not wait for you: it returns as soon as the review opens, t
 
 Pressing Esc in Pi no longer cancels an open plan review. To abandon a review, leave plan mode (`/plannotator-plan-mode` or `Ctrl+Alt+P`).
 
+### Native Oh My Pi plan review
+
+Set `{ "ompPlanReview": true }` in `~/.plannotator/config.json` or `PLANNOTATOR_OMP_PLAN_REVIEW=1` to open native `/plan` reviews in Plannotator on an OMP build that supports external plan review. Older builds keep the terminal picker. On supported builds the picker is hidden while the browser review is open; `/plan-review` restores it, and `/plannotator-plan-review` reopens the browser. The first accepted answer wins. Browser edits require a fresh approval before OMP uses them. The environment variable takes precedence (`0` disables the bridge); Plannotator's own plan mode is unchanged.
+
+A browser approval without feedback applies to the plan it displayed. If the file changed or you edited it in the browser, review the new version and approve again. Feedback is sent to OMP as a request to refine, including feedback submitted with Approve.
+
 ### Programmatic plan-mode control
 
 Other Pi extensions can enter, exit, toggle, or query Plannotator plan mode through the shared Pi event bus without invoking the `/plannotator-plan-mode` slash command:

@@ -376,6 +376,8 @@ export interface PlannotatorConfig {
    * PLANNOTATOR_AUTO_RELOAD wins over this key. Unset: AUTO_RELOAD_DEFAULT.
    */
   autoReload?: boolean;
+  /** Show the native Oh My Pi plan review in Plannotator. Default: false. */
+  ompPlanReview?: boolean;
   /**
    * The Plannotator Inbox's `plannotator_inbox` tool on the hosts that will
    * register it (the Claude Code mod, Pi, OpenCode 2), set from the Inbox's
@@ -2515,6 +2517,14 @@ export function resolvePlanReview(config: PlannotatorConfig, env: NodeJS.Process
  * Cline plugin (`@plannotator/cline`).
  */
 export type InboxToolHost = "claude-code" | "pi" | "opencode" | "dsh" | "cline" | "openclaw" | "hermes";
+
+/** Whether Oh My Pi's native plan review also opens in Plannotator. */
+export function resolveOmpPlanReview(config: PlannotatorConfig, env: NodeJS.ProcessEnv): boolean {
+  const value = env.PLANNOTATOR_OMP_PLAN_REVIEW?.trim().toLowerCase();
+  if (value === "1" || value === "true" || value === "on") return true;
+  if (value === "0" || value === "false" || value === "off" || value === "disabled") return false;
+  return parseConfigBoolean(config.ompPlanReview) ?? false;
+}
 
 /**
  * Whether each host registers the Inbox's `plannotator_inbox` tool when
