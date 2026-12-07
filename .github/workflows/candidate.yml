@@ -1,0 +1,202 @@
+name: Candidate
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Released upstream tag (empty selects latest)
+        type: string
+      variant:
+        description: Select the OMP compatibility target
+        type: choice
+        options: [official, external-plan]
+        default: official
+      conflict_probe:
+        description: Verify the conflict diagnostic without building
+        type: boolean
+        default: false
+  push:
+    branches: [fork-ci]
+    paths: [fork/topics, fork/external-plan]
+permissions:
+  contents: read
+  actions: read
+concurrency: candidate
+jobs:
+  build:
+    if: github.repository == 'petrklatik/plannotator' && github.ref == 'refs/heads/fork-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Compose candidate
+        id: compose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+          VARIANT: ${{ inputs.variant || 'official' }}
+          CONFLICT_PROBE: ${{ inputs.conflict_probe }}
+        run: |
+          set -euo pipefail
+          upstream=backnotprop/plannotator
+          tag=${UPSTREAM_REF:-$(gh release view -R "$upstream" --json tagName -q .tagName)}
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]
+          gh release view "$tag" -R "$upstream" --json tagName -q .tagName | grep -Fx "$tag"
+          git clone --quiet --single-branch --branch main --no-tags "https://github.com/$upstream.git" candidate
+          git -C candidate fetch --quiet origin "refs/tags/$tag:refs/tags/$tag"
+          git -C candidate remote add fork "https://github.com/$GITHUB_REPOSITORY.git"
+          workflow_sha256=$(sha256sum .github/workflows/candidate.yml | cut -d ' ' -f 1)
+          list="$RUNNER_TEMP/topics"
+          cp fork/topics "$list"
+          omp_commit=
+          if [[ $VARIANT == external-plan ]]; then
+            read -r omp_commit < fork/external-plan
+            [[ $omp_commit =~ ^[0-9a-f]{40}$ ]]
+            tail -n +2 fork/external-plan >> "$list"
+          fi
+          if [[ $CONFLICT_PROBE == true ]]; then
+            probe=candidate/ci-conflict-test
+            git -C candidate fetch --quiet --no-tags fork "refs/heads/$probe:refs/remotes/fork/$probe"
+            base=$(git -C candidate rev-parse "refs/remotes/fork/$probe^")
+            git -C candidate merge-base --is-ancestor "$base" origin/main
+            printf '%s %s -\n' "$probe" "$base" > "$list"
+          fi
+          cd candidate
+          git switch --quiet --detach "refs/tags/$tag"
+          git config user.name 'Candidate Builder'
+          git config user.email 'candidate-builder@users.noreply.github.com'
+          upstream_sha=$(git rev-parse HEAD)
+          rows="$RUNNER_TEMP/topics.jsonl"
+          : > "$rows"
+          while read -r branch base pr extra; do
+            [[ -n $branch && -z $extra && $base =~ ^[0-9a-f]{40}$ ]]
+            git check-ref-format "refs/heads/$branch"
+            git fetch --quiet --no-tags fork "refs/heads/$branch:refs/remotes/fork/$branch"
+            topic=$(git rev-parse "refs/remotes/fork/$branch")
+            git merge-base --is-ancestor "$base" "$topic" || { echo "::error::fork/topics base for $branch is stale; update it"; exit 1; }
+            sources=$(git rev-list --reverse --no-merges "$base..$topic")
+            [[ -n $sources ]] || { echo "::error::$branch has no own commits above $base"; exit 1; }
+            status=applied
+            if [[ $pr != - ]]; then
+              [[ $pr =~ ^https://github\.com/backnotprop/plannotator/pull/[0-9]+$ ]]
+              merge=$(gh pr view "$pr" --json mergedAt,mergeCommit -q 'select(.mergedAt != null) | .mergeCommit.oid')
+              if [[ -n $merge ]]; then
+                if git merge-base --is-ancestor "$merge" "$upstream_sha"; then
+                  status=released
+                  echo "::notice::$branch released in $tag; remove it from fork/topics"
+                else
+                  status=merged-unreleased
+                  echo "::notice::$branch merged as $merge, not yet released"
+                fi
+              fi
+            fi
+            before=$(git rev-parse HEAD)
+            if [[ $status != released ]]; then
+              while read -r sha; do
+                GIT_COMMITTER_DATE="$(git show -s --format=%cI "$sha")" git cherry-pick -x "$sha" || {
+                  echo "::error::$branch needs upstream changes not in $tag"
+                  exit 1
+                }
+              done <<< "$sources"
+            fi
+            jq -cn --arg branch "$branch" --arg base "$base" --arg topic "$topic" --arg pr "$pr" --arg status "$status" --arg sources "$sources" --arg applied "$(git rev-list --reverse "$before..HEAD")" '{branch:$branch,baseSha:$base,topicSha:$topic,sourceCommits:($sources|split("\n")),appliedCommits:($applied|split("\n")|map(select(length>0))),pr:$pr,status:$status}' >> "$rows"
+          done < "$list"
+          [[ $CONFLICT_PROBE != true ]] || { echo '::error::Conflict probe unexpectedly composed'; exit 1; }
+          key=$({
+            printf '%s\n' "$workflow_sha256" "$VARIANT" "$upstream_sha" "$omp_commit"
+            jq -r 'select(.status != "released") | .sourceCommits[]' "$rows"
+          } | sha256sum | cut -c1-12)
+          version="${tag#v}+pk.$key"
+          jq -s --arg tag "$tag" --arg sha "$upstream_sha" --arg key "$key" --arg version "$version" --arg variant "$VARIANT" --arg omp "$omp_commit" --arg recipe "$workflow_sha256" --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{upstreamRef:$tag,upstreamSha:$sha,topics:.,key:$key,version:$version,variant:$variant,ompCommit:(if $omp=="" then null else $omp end),workflowSha256:$recipe,runUrl:$run}' "$rows" > "$RUNNER_TEMP/fork-manifest.json"
+          cached=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" -f name="pi-extension-$key" --jq 'any(.artifacts[]; .expired == false)')
+          printf 'key=%s\nversion=%s\ncached=%s\n' "$key" "$version" "$cached" >> "$GITHUB_OUTPUT"
+          printf '### %s (%s)\n\nArtifact cache hit: %s\n' "$version" "$VARIANT" "$cached" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.topics[]|"- \(.branch): \(.status)"' "$RUNNER_TEMP/fork-manifest.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.compose.outputs.cached == 'false'
+        with:
+          bun-version: 1.4.4
+      - name: Check candidate
+        if: steps.compose.outputs.cached == 'false'
+        working-directory: candidate
+        env:
+          NO_ANON_PING: '1'
+        run: |
+          set -euo pipefail
+          if ! command -v hg; then sudo apt-get update && sudo apt-get install -y mercurial; fi
+          hg --version
+          bun install --frozen-lockfile
+          bun run typecheck
+          base=$(jq -r .upstreamSha "$RUNNER_TEMP/fork-manifest.json")
+          plan="$RUNNER_TEMP/affected.json"
+          required=(
+            apps/pi-extension/server/{agent-terminal,annotate-fixed-port}.test.ts
+            apps/hook/server/{review-directory,review-gate-cli}.test.ts
+            apps/pi-extension/{server,nonblocking-plan-review,plannotator-tool,review-args-parity,stale-ctx,todo-provider-sync}.test.ts
+            packages/review-editor/App.decisionControl.test.tsx
+            packages/server/{feedback-archive,review-approval-notes,review-image-modes,review-progress,vcs}.test.ts
+            packages/shared/{vcs-core,review-args,review-open-state,review-core,plannotator-tool,plannotator-tool-tailscale,pr-stack}.test.ts
+          )
+          if [[ $(jq -r .variant "$RUNNER_TEMP/fork-manifest.json") == external-plan ]]; then
+            required+=(apps/pi-extension/omp-plan-review.test.ts)
+          fi
+          hg_test=packages/shared/hg-core.test.ts
+          junit="$RUNNER_TEMP/hg-tests.xml"
+          bun run test:sandbox "$hg_test" -- --reporter=junit --reporter-outfile="$junit"
+          python3 - "$junit" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+          tests = ElementTree.parse(sys.argv[1]).findall('.//testcase')
+          if not any('Mercurial provider' in t.get('classname', '') for t in tests) or any(t.find('skipped') is not None for t in tests):
+              sys.exit('The Mercurial provider tests must run without skips')
+          PY
+          extra=()
+          if bun run ci:affected --print --json --base "$base" --head HEAD > "$plan" && jq -e '.mode != "all" and (.unit.files|type=="array") and (.dom.files|type=="array")' "$plan" >/dev/null; then
+            mapfile -t extra < <(jq -r '.unit.files[], .dom.files[]' "$plan")
+          fi
+          mapfile -t tests < <(printf '%s\n' "${required[@]}" "${extra[@]}" | sort -u | grep -Fxv -e "$hg_test" -e apps/pi-extension/inbox.test.ts -e tests/never-touch-the-real-inbox.test.ts)
+          bun run test:sandbox "${tests[@]}"
+          printf '\nTypecheck passed; tested %s affected files.\n' "${#tests[@]}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build and package
+        if: steps.compose.outputs.cached == 'false'
+        working-directory: candidate
+        env:
+          VERSION: ${{ steps.compose.outputs.version }}
+        run: |
+          set -euo pipefail
+          bun run build:viewer-pin
+          bun run build:pi
+          manifest="$RUNNER_TEMP/fork-manifest.json"
+          mkdir -p "$RUNNER_TEMP/artifact"
+          cd apps/pi-extension
+          archive="$RUNNER_TEMP/pi-extension.tgz"
+          pack() {
+            jq --arg version "$VERSION" '.version=$version' package.json > package.tmp && mv package.tmp package.json
+            jq -n --arg version "$VERSION" '{version:$version}' > release.json
+            bun pm pack --filename "$archive"
+          }
+          packed_version() { tar -xOzf "$archive" package/package.json | jq -er .version; }
+          pack
+          if [[ $(packed_version) != "$VERSION" ]]; then
+            VERSION=${VERSION/+pk./-pk.}
+            pack
+          fi
+          [[ $(packed_version) == "$VERSION" ]]
+          tar -xzf "$archive" -C "$RUNNER_TEMP/artifact"
+          jq --arg version "$VERSION" '.version=$version' "$manifest" > "$RUNNER_TEMP/artifact/package/fork-manifest.json"
+          cd "$RUNNER_TEMP/artifact/package"
+          bun install --production --ignore-scripts
+          if [[ $(jq -r .variant fork-manifest.json) == external-plan ]]; then test -s omp-plan-review.ts; fi
+          cd ..
+          tar -czf "$RUNNER_TEMP/plannotator-pi-extension-$VERSION.tar.gz" package
+          sha256sum "$RUNNER_TEMP/plannotator-pi-extension-$VERSION.tar.gz" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.compose.outputs.cached == 'false'
+        with:
+          name: pi-extension-${{ steps.compose.outputs.key }}
+          path: ${{ runner.temp }}/plannotator-pi-extension-*.tar.gz
+          if-no-files-found: error
+          retention-days: 90
