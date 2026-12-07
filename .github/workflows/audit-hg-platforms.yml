@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel]
+        os: [ubuntu-24.04, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -28,9 +28,9 @@ jobs:
       - name: Apply only G to pinned vanilla source
         run: |
           git show HEAD:audit/G.patch > exact-G.patch
-          python -c "from pathlib import Path; from hashlib import sha256; assert sha256(Path('exact-G.patch').read_bytes()).hexdigest() == 'ce790c6c0316bfda2a6babdc03505f5ce40982bf7133e0fb00ed97ad135ddb4f'"
+          python -c "from pathlib import Path; from hashlib import sha256; assert sha256(Path('exact-G.patch').read_bytes()).hexdigest() == 'a4a634bdd6610c59beccb72f7b3095d0d17ba73d04ae91cb5c9e5b1fe0f42194'"
           mkdir source
-          curl -fsSL https://codeload.github.com/backnotprop/plannotator/tar.gz/af36481d617da489f8a6fc898f68dfbc21e54777 | tar -xz --strip-components=1 -C source
+          curl -fsSL https://codeload.github.com/backnotprop/plannotator/tar.gz/c874d27b77b9e72cae5d064407932392ab506e9a | tar -xz --strip-components=1 -C source
           git apply --check --directory=source exact-G.patch
           git apply --directory=source exact-G.patch
           test -f source/packages/shared/hg-core.test.ts
