@@ -259,240 +259,9 @@ index f22ee9b706..c7fd23125c 100644
    p4Provider,
  ]);
  
-diff --git a/packages/shared/package.json b/packages/shared/package.json
-index 2ecdbcab6d..c5d826b147 100644
---- a/packages/shared/package.json
-+++ b/packages/shared/package.json
-@@ -24,6 +24,7 @@
-     "./diff-paths": "./diff-paths.ts",
-     "./feedback-templates": "./feedback-templates.ts",
-     "./jj-core": "./jj-core.ts",
-+    "./hg-node": "./hg-node.ts",
-     "./gitbutler-core": "./gitbutler-core.ts",
-     "./review-core": "./review-core.ts",
-     "./review-image": "./review-image.ts",
-diff --git a/packages/shared/review-args.ts b/packages/shared/review-args.ts
-index 611b6860b3..d6ccc2f38f 100644
---- a/packages/shared/review-args.ts
-+++ b/packages/shared/review-args.ts
-@@ -3,6 +3,7 @@ import type { DiffType } from "./review-core";
- import { readdirSync, statSync, type Dirent } from "node:fs";
- import { join } from "node:path";
- import { isAbsoluteUserPath, resolveUserPath, stripWrappingQuotes } from "./resolve-file";
-+import { parseHgDiffType } from "@plannotator/core/diff-type";
- 
- /**
-  * The flat git diff ids `review --diff-type` accepts — exactly GIT_DIFF_TYPES
-@@ -162,9 +163,9 @@ export function parseReviewArgs(input: string | string[]): ParsedReviewArgs {
-           errors.push("--diff-type may only be specified once");
-           break;
-         }
--        if (!(REVIEW_OPEN_DIFF_TYPES as readonly string[]).includes(value)) {
-+        if (!(REVIEW_OPEN_DIFF_TYPES as readonly string[]).includes(value) && !parseHgDiffType(value)) {
-           errors.push(
--            `Unknown diff type: ${value}. Expected one of: ${REVIEW_OPEN_DIFF_TYPES.join(", ")}`,
-+            `Unknown diff type: ${value}. Expected one of: ${REVIEW_OPEN_DIFF_TYPES.join(", ")}; or hg-uncommitted, hg-uncommitted-p2, hg-commit:<rev>, hg-commit-p2:<rev>, hg-range:<base>..<end>`,
-           );
-           break;
-         }
-diff --git a/packages/shared/review-core.ts b/packages/shared/review-core.ts
-index df77c0b565..453aaea397 100644
---- a/packages/shared/review-core.ts
-+++ b/packages/shared/review-core.ts
-@@ -178,7 +178,7 @@ export interface GitContext {
-    *  paths are relative to it, while `cwd` may be the subfolder the review
-    *  was started from. Git only; absent when it could not be resolved. */
-   root?: string;
--  vcsType?: "git" | "gitbutler" | "jj" | "p4";
-+  vcsType?: "git" | "gitbutler" | "jj" | "p4" | "hg";
-   /** Hash of the exact GitButler branch/commit topology used for this context. */
-   gitButlerRevision?: string;
-   /** Automatic line-of-work base resolution (jj only). */
-@@ -1512,6 +1512,22 @@ async function getUntrackedFileDiffs(
-     .filter((file) => file.length > 0)
-     .map((file) => unquoteGitPath(file));
- 
-+  return diffUntrackedPaths(runtime, rootCwd, files, options, failurePolicy, includeBinaryPayloads, fileIdentities, srcPrefix, dstPrefix);
-+}
-+
-+/** Render paths already classified as untracked by the owning VCS. */
-+export async function diffUntrackedPaths(
-+  runtime: ReviewGitRuntime,
-+  rootCwd: string | undefined,
-+  files: string[],
-+  options?: GitDiffOptions,
-+  failurePolicy: UntrackedFailurePolicy = "best-effort",
-+  includeBinaryPayloads = false,
-+  fileIdentities?: Record<string, string>,
-+  srcPrefix = "a/",
-+  dstPrefix = "b/",
-+): Promise<{ diff: string; paths: string[] }> {
-+
-   if (files.length === 0) return { diff: "", paths: [] };
- 
-   const mapWithConcurrency = async <T, R>(
-@@ -1578,15 +1594,16 @@ async function getUntrackedFileDiffs(
-           "--no-index",
-           `--src-prefix=${srcPrefix}`,
-           `--dst-prefix=${dstPrefix}`,
-+          "--",
-           "/dev/null",
--          file,
-+          file === "-" ? "./-" : file,
-         ],
-         { cwd: rootCwd },
-       );
-       // `git diff --no-index` uses 1 for a normal difference. Anything above
-       // 1 is a real read/command failure: ordinary Git stays best-effort, while
-       // authoritative callers fail closed through the strict policy.
--      if (diffResult.exitCode !== 0 && diffResult.exitCode !== 1) {
-+      if (diffResult.truncated || (diffResult.exitCode !== 0 && diffResult.exitCode !== 1)) {
-         if (failurePolicy === "best-effort") return "";
-         const stderr = diffResult.stderr.trim();
-         throw new Error(
-diff --git a/packages/shared/review-open-state.test.ts b/packages/shared/review-open-state.test.ts
-index 7a3e6fe6e0..80be20835e 100644
---- a/packages/shared/review-open-state.test.ts
-+++ b/packages/shared/review-open-state.test.ts
-@@ -38,7 +38,7 @@ describe("resolveReviewOpenState", () => {
-     expect(state.notices).toEqual([]);
-   });
- 
--  test.each(["gitbutler", "jj", "p4"] as const)(
-+  test.each(["gitbutler", "jj", "p4", "hg"] as const)(
-     "%s + --base errors instead of accept-and-ignore",
-     (providerId) => {
-       // resolveInitialBase hard-returns the detected default on jj/gitbutler
-@@ -52,7 +52,7 @@ describe("resolveReviewOpenState", () => {
-     },
-   );
- 
--  test.each(["gitbutler", "jj", "p4"] as const)(
-+  test.each(["gitbutler", "jj", "p4", "hg"] as const)(
-     "%s + --diff-type since-base errors instead of accept-and-ignore",
-     (providerId) => {
-       // ownsDiffType rejects git diff ids on these providers, so the request
-@@ -64,6 +64,12 @@ describe("resolveReviewOpenState", () => {
-     },
-   );
- 
-+  test("only Mercurial review accepts Hg modes", () => {
-+    const parsed = { diffType: "hg-range:base..head" as const };
-+    expect(resolveReviewOpenState(input({ providerId: "hg", parsed }))).toEqual({ requestedDiffType: parsed.diffType, notices: [] });
-+    expect(resolveReviewOpenState(input({ providerId: "git", parsed })).error).toContain("requires a Mercurial repository");
-+  });
-+
-   test("workspace + either flag errors (a base parameter with nowhere to go)", () => {
-     const base = resolveReviewOpenState(
-       input({ isWorkspace: true, providerId: undefined, parsed: { base: "main" } }),
-diff --git a/packages/shared/review-open-state.ts b/packages/shared/review-open-state.ts
-index 9a14c1473f..ed889794d5 100644
---- a/packages/shared/review-open-state.ts
-+++ b/packages/shared/review-open-state.ts
-@@ -11,6 +11,7 @@
-  */
- import type { ParsedReviewArgs } from "./review-args";
- import type { AvailableBranches, DiffType } from "./review-core";
-+import { parseHgDiffType } from "@plannotator/core/diff-type";
- 
- /** The diff types for which a base ref is meaningful (compareTarget.diffTypes). */
- export const BASE_RELATIVE_DIFF_TYPES = ["since-base", "branch", "merge-base"] as const;
-@@ -21,7 +22,7 @@ export interface ReviewOpenStateInput {
-   parsed: Pick<ParsedReviewArgs, "base" | "diffType">;
-   isPRMode: boolean;
-   isWorkspace: boolean;
--  providerId?: "git" | "gitbutler" | "jj" | "p4";
-+  providerId?: "git" | "gitbutler" | "jj" | "p4" | "hg";
-   /** resolveDefaultDiffType(config) — the diff the session would open on without flags. */
-   resolvedDefaultDiffType: DiffType;
-   /** Result of the CLI-side `git rev-parse --verify` probe; undefined = not probed. */
-@@ -90,6 +91,13 @@ export function resolveReviewOpenState(input: ReviewOpenStateInput): ReviewOpenS
-         : "--diff-type is not supported in Perforce sessions.",
-     );
-   }
-+  if (input.providerId === "hg") {
-+    if (base !== undefined) return fail("--base is not supported in Mercurial sessions; use --diff-type hg-range:<base>..<end>.");
-+    return diffType && parseHgDiffType(diffType)
-+      ? { requestedDiffType: diffType, notices: [] }
-+      : fail("--diff-type is not supported for that mode in Mercurial sessions; use an hg diff type.");
-+  }
-+  if (diffType && parseHgDiffType(diffType)) return fail("This diff type requires a Mercurial repository.");
- 
-   if (base !== undefined) {
-     // Explicit contradiction: the caller stated both, and the stated diff type
-diff --git a/packages/shared/vcs-core.ts b/packages/shared/vcs-core.ts
-index c79752a4b7..22ff366e5f 100644
---- a/packages/shared/vcs-core.ts
-+++ b/packages/shared/vcs-core.ts
-@@ -53,6 +53,8 @@ import {
-   parseGitButlerDiffType,
-   runGitButlerDiff,
- } from "./gitbutler-core";
-+import { parseHgDiffType } from "@plannotator/core/diff-type";
-+export { createHgProvider } from "./hg-core";
- 
- export type {
-   DiffOption,
-@@ -80,6 +82,7 @@ export interface VcsProvider {
-   detect(cwd?: string): Promise<boolean>;
-   getRoot?(cwd?: string): Promise<string | null>;
-   ownsDiffType(diffType: string): boolean;
-+  pinDiffType?(diffType: DiffType, cwd?: string): Promise<DiffType>;
-   canStageFiles?(diffType: string): boolean;
-   getContext(cwd?: string): Promise<GitContext>;
-   runDiff(diffType: DiffType, defaultBranch: string, cwd?: string, options?: GitDiffOptions): Promise<DiffResult>;
-@@ -137,7 +140,7 @@ export interface VcsSnapshot {
-   cleanup(): void;
- }
- 
--export type VcsSelection = "auto" | "git" | "gitbutler" | "jj" | "p4";
-+export type VcsSelection = "auto" | "git" | "gitbutler" | "jj" | "p4" | "hg";
- 
- export interface VcsApi {
-   detectVcs(cwd?: string): Promise<VcsProvider>;
-@@ -504,6 +507,8 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
-         return "JJ";
-       case "p4":
-         return "P4";
-+      case "hg":
-+        return "Mercurial";
-     }
-   }
- 
-@@ -589,6 +594,12 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
- 
-     async prepareLocalReviewDiff(options: PrepareLocalReviewDiffOptions): Promise<PreparedLocalReviewDiff> {
-       const { provider, gitContext } = await getContextWithProvider(options.cwd, options.vcsType);
-+      if (provider.id === "hg" && options.requestedBase !== undefined) {
-+        throw new Error("--base is not supported in Mercurial sessions; use an hg-range diff type.");
-+      }
-+      if (options.requestedDiffType && parseHgDiffType(options.requestedDiffType) && provider.id !== "hg") {
-+        throw new Error("This diff type requires a Mercurial repository.");
-+      }
-       const ownsRequestedDiffType = options.requestedDiffType !== undefined
-         && provider.ownsDiffType(options.requestedDiffType);
-       const requestedDiffType = resolveRequestedDiffType(
-@@ -597,7 +608,8 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
-         options.requestedDiffType,
-         options.configuredDiffType,
-       );
--      const resolution = resolveAvailableDiffType(gitContext, requestedDiffType, options.requestedBase !== undefined);
-+      const pinnedDiffType = await provider.pinDiffType?.(requestedDiffType, gitContext.cwd ?? options.cwd) ?? requestedDiffType;
-+      const resolution = resolveAvailableDiffType(gitContext, pinnedDiffType, options.requestedBase !== undefined);
-       const fallback = resolution.fallback;
-       const diffType = resolution.diffType;
-       const base = resolveInitialBase(gitContext, diffType, options.requestedBase, ownsRequestedDiffType);
-@@ -605,6 +617,7 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
-         hideWhitespace: options.hideWhitespace,
-         captureFileIdentities: provider.id === "git",
-       });
-+      if (provider.id === "hg" && result.error) throw new Error(result.error);
-       const resultContext = result.gitContext ?? gitContext;
-       const effectiveContext = fallback
-         ? {
 diff --git a/packages/shared/hg-core.test.ts b/packages/shared/hg-core.test.ts
 new file mode 100644
-index 0000000000..fc00cf6b5a
+index 0000000000..2fe8e306bb
 --- /dev/null
 +++ b/packages/shared/hg-core.test.ts
 @@ -0,0 +1,226 @@
@@ -646,7 +415,7 @@ index 0000000000..fc00cf6b5a
 +    expect(range.diffType).toBe(`hg-range:${right}..${merge}`);
 +    expect(range.rawPatch).toContain("+left");
 +    expect((await diff("hg-uncommitted-p2")).error).toContain("no second parent");
-+  }, 15_000);
++  }, 30_000); // Hosted macOS Intel exceeded 15 s while reading the merge diff.
 +
 +  test("compares an untracked replacement to its tracked version in p2", async () => {
 +    const { hg, root, put, commit, diff } = fixture();
@@ -1021,6 +790,237 @@ index 0000000000..9be7a52471
 +    });
 +  },
 +};
+diff --git a/packages/shared/package.json b/packages/shared/package.json
+index 2ecdbcab6d..c5d826b147 100644
+--- a/packages/shared/package.json
++++ b/packages/shared/package.json
+@@ -24,6 +24,7 @@
+     "./diff-paths": "./diff-paths.ts",
+     "./feedback-templates": "./feedback-templates.ts",
+     "./jj-core": "./jj-core.ts",
++    "./hg-node": "./hg-node.ts",
+     "./gitbutler-core": "./gitbutler-core.ts",
+     "./review-core": "./review-core.ts",
+     "./review-image": "./review-image.ts",
+diff --git a/packages/shared/review-args.ts b/packages/shared/review-args.ts
+index 611b6860b3..d6ccc2f38f 100644
+--- a/packages/shared/review-args.ts
++++ b/packages/shared/review-args.ts
+@@ -3,6 +3,7 @@ import type { DiffType } from "./review-core";
+ import { readdirSync, statSync, type Dirent } from "node:fs";
+ import { join } from "node:path";
+ import { isAbsoluteUserPath, resolveUserPath, stripWrappingQuotes } from "./resolve-file";
++import { parseHgDiffType } from "@plannotator/core/diff-type";
+ 
+ /**
+  * The flat git diff ids `review --diff-type` accepts — exactly GIT_DIFF_TYPES
+@@ -162,9 +163,9 @@ export function parseReviewArgs(input: string | string[]): ParsedReviewArgs {
+           errors.push("--diff-type may only be specified once");
+           break;
+         }
+-        if (!(REVIEW_OPEN_DIFF_TYPES as readonly string[]).includes(value)) {
++        if (!(REVIEW_OPEN_DIFF_TYPES as readonly string[]).includes(value) && !parseHgDiffType(value)) {
+           errors.push(
+-            `Unknown diff type: ${value}. Expected one of: ${REVIEW_OPEN_DIFF_TYPES.join(", ")}`,
++            `Unknown diff type: ${value}. Expected one of: ${REVIEW_OPEN_DIFF_TYPES.join(", ")}; or hg-uncommitted, hg-uncommitted-p2, hg-commit:<rev>, hg-commit-p2:<rev>, hg-range:<base>..<end>`,
+           );
+           break;
+         }
+diff --git a/packages/shared/review-core.ts b/packages/shared/review-core.ts
+index df77c0b565..453aaea397 100644
+--- a/packages/shared/review-core.ts
++++ b/packages/shared/review-core.ts
+@@ -178,7 +178,7 @@ export interface GitContext {
+    *  paths are relative to it, while `cwd` may be the subfolder the review
+    *  was started from. Git only; absent when it could not be resolved. */
+   root?: string;
+-  vcsType?: "git" | "gitbutler" | "jj" | "p4";
++  vcsType?: "git" | "gitbutler" | "jj" | "p4" | "hg";
+   /** Hash of the exact GitButler branch/commit topology used for this context. */
+   gitButlerRevision?: string;
+   /** Automatic line-of-work base resolution (jj only). */
+@@ -1512,6 +1512,22 @@ async function getUntrackedFileDiffs(
+     .filter((file) => file.length > 0)
+     .map((file) => unquoteGitPath(file));
+ 
++  return diffUntrackedPaths(runtime, rootCwd, files, options, failurePolicy, includeBinaryPayloads, fileIdentities, srcPrefix, dstPrefix);
++}
++
++/** Render paths already classified as untracked by the owning VCS. */
++export async function diffUntrackedPaths(
++  runtime: ReviewGitRuntime,
++  rootCwd: string | undefined,
++  files: string[],
++  options?: GitDiffOptions,
++  failurePolicy: UntrackedFailurePolicy = "best-effort",
++  includeBinaryPayloads = false,
++  fileIdentities?: Record<string, string>,
++  srcPrefix = "a/",
++  dstPrefix = "b/",
++): Promise<{ diff: string; paths: string[] }> {
++
+   if (files.length === 0) return { diff: "", paths: [] };
+ 
+   const mapWithConcurrency = async <T, R>(
+@@ -1578,15 +1594,16 @@ async function getUntrackedFileDiffs(
+           "--no-index",
+           `--src-prefix=${srcPrefix}`,
+           `--dst-prefix=${dstPrefix}`,
++          "--",
+           "/dev/null",
+-          file,
++          file === "-" ? "./-" : file,
+         ],
+         { cwd: rootCwd },
+       );
+       // `git diff --no-index` uses 1 for a normal difference. Anything above
+       // 1 is a real read/command failure: ordinary Git stays best-effort, while
+       // authoritative callers fail closed through the strict policy.
+-      if (diffResult.exitCode !== 0 && diffResult.exitCode !== 1) {
++      if (diffResult.truncated || (diffResult.exitCode !== 0 && diffResult.exitCode !== 1)) {
+         if (failurePolicy === "best-effort") return "";
+         const stderr = diffResult.stderr.trim();
+         throw new Error(
+diff --git a/packages/shared/review-open-state.test.ts b/packages/shared/review-open-state.test.ts
+index 7a3e6fe6e0..80be20835e 100644
+--- a/packages/shared/review-open-state.test.ts
++++ b/packages/shared/review-open-state.test.ts
+@@ -38,7 +38,7 @@ describe("resolveReviewOpenState", () => {
+     expect(state.notices).toEqual([]);
+   });
+ 
+-  test.each(["gitbutler", "jj", "p4"] as const)(
++  test.each(["gitbutler", "jj", "p4", "hg"] as const)(
+     "%s + --base errors instead of accept-and-ignore",
+     (providerId) => {
+       // resolveInitialBase hard-returns the detected default on jj/gitbutler
+@@ -52,7 +52,7 @@ describe("resolveReviewOpenState", () => {
+     },
+   );
+ 
+-  test.each(["gitbutler", "jj", "p4"] as const)(
++  test.each(["gitbutler", "jj", "p4", "hg"] as const)(
+     "%s + --diff-type since-base errors instead of accept-and-ignore",
+     (providerId) => {
+       // ownsDiffType rejects git diff ids on these providers, so the request
+@@ -64,6 +64,12 @@ describe("resolveReviewOpenState", () => {
+     },
+   );
+ 
++  test("only Mercurial review accepts Hg modes", () => {
++    const parsed = { diffType: "hg-range:base..head" as const };
++    expect(resolveReviewOpenState(input({ providerId: "hg", parsed }))).toEqual({ requestedDiffType: parsed.diffType, notices: [] });
++    expect(resolveReviewOpenState(input({ providerId: "git", parsed })).error).toContain("requires a Mercurial repository");
++  });
++
+   test("workspace + either flag errors (a base parameter with nowhere to go)", () => {
+     const base = resolveReviewOpenState(
+       input({ isWorkspace: true, providerId: undefined, parsed: { base: "main" } }),
+diff --git a/packages/shared/review-open-state.ts b/packages/shared/review-open-state.ts
+index 9a14c1473f..ed889794d5 100644
+--- a/packages/shared/review-open-state.ts
++++ b/packages/shared/review-open-state.ts
+@@ -11,6 +11,7 @@
+  */
+ import type { ParsedReviewArgs } from "./review-args";
+ import type { AvailableBranches, DiffType } from "./review-core";
++import { parseHgDiffType } from "@plannotator/core/diff-type";
+ 
+ /** The diff types for which a base ref is meaningful (compareTarget.diffTypes). */
+ export const BASE_RELATIVE_DIFF_TYPES = ["since-base", "branch", "merge-base"] as const;
+@@ -21,7 +22,7 @@ export interface ReviewOpenStateInput {
+   parsed: Pick<ParsedReviewArgs, "base" | "diffType">;
+   isPRMode: boolean;
+   isWorkspace: boolean;
+-  providerId?: "git" | "gitbutler" | "jj" | "p4";
++  providerId?: "git" | "gitbutler" | "jj" | "p4" | "hg";
+   /** resolveDefaultDiffType(config) — the diff the session would open on without flags. */
+   resolvedDefaultDiffType: DiffType;
+   /** Result of the CLI-side `git rev-parse --verify` probe; undefined = not probed. */
+@@ -90,6 +91,13 @@ export function resolveReviewOpenState(input: ReviewOpenStateInput): ReviewOpenS
+         : "--diff-type is not supported in Perforce sessions.",
+     );
+   }
++  if (input.providerId === "hg") {
++    if (base !== undefined) return fail("--base is not supported in Mercurial sessions; use --diff-type hg-range:<base>..<end>.");
++    return diffType && parseHgDiffType(diffType)
++      ? { requestedDiffType: diffType, notices: [] }
++      : fail("--diff-type is not supported for that mode in Mercurial sessions; use an hg diff type.");
++  }
++  if (diffType && parseHgDiffType(diffType)) return fail("This diff type requires a Mercurial repository.");
+ 
+   if (base !== undefined) {
+     // Explicit contradiction: the caller stated both, and the stated diff type
+diff --git a/packages/shared/vcs-core.ts b/packages/shared/vcs-core.ts
+index c79752a4b7..22ff366e5f 100644
+--- a/packages/shared/vcs-core.ts
++++ b/packages/shared/vcs-core.ts
+@@ -53,6 +53,8 @@ import {
+   parseGitButlerDiffType,
+   runGitButlerDiff,
+ } from "./gitbutler-core";
++import { parseHgDiffType } from "@plannotator/core/diff-type";
++export { createHgProvider } from "./hg-core";
+ 
+ export type {
+   DiffOption,
+@@ -80,6 +82,7 @@ export interface VcsProvider {
+   detect(cwd?: string): Promise<boolean>;
+   getRoot?(cwd?: string): Promise<string | null>;
+   ownsDiffType(diffType: string): boolean;
++  pinDiffType?(diffType: DiffType, cwd?: string): Promise<DiffType>;
+   canStageFiles?(diffType: string): boolean;
+   getContext(cwd?: string): Promise<GitContext>;
+   runDiff(diffType: DiffType, defaultBranch: string, cwd?: string, options?: GitDiffOptions): Promise<DiffResult>;
+@@ -137,7 +140,7 @@ export interface VcsSnapshot {
+   cleanup(): void;
+ }
+ 
+-export type VcsSelection = "auto" | "git" | "gitbutler" | "jj" | "p4";
++export type VcsSelection = "auto" | "git" | "gitbutler" | "jj" | "p4" | "hg";
+ 
+ export interface VcsApi {
+   detectVcs(cwd?: string): Promise<VcsProvider>;
+@@ -504,6 +507,8 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
+         return "JJ";
+       case "p4":
+         return "P4";
++      case "hg":
++        return "Mercurial";
+     }
+   }
+ 
+@@ -589,6 +594,12 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
+ 
+     async prepareLocalReviewDiff(options: PrepareLocalReviewDiffOptions): Promise<PreparedLocalReviewDiff> {
+       const { provider, gitContext } = await getContextWithProvider(options.cwd, options.vcsType);
++      if (provider.id === "hg" && options.requestedBase !== undefined) {
++        throw new Error("--base is not supported in Mercurial sessions; use an hg-range diff type.");
++      }
++      if (options.requestedDiffType && parseHgDiffType(options.requestedDiffType) && provider.id !== "hg") {
++        throw new Error("This diff type requires a Mercurial repository.");
++      }
+       const ownsRequestedDiffType = options.requestedDiffType !== undefined
+         && provider.ownsDiffType(options.requestedDiffType);
+       const requestedDiffType = resolveRequestedDiffType(
+@@ -597,7 +608,8 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
+         options.requestedDiffType,
+         options.configuredDiffType,
+       );
+-      const resolution = resolveAvailableDiffType(gitContext, requestedDiffType, options.requestedBase !== undefined);
++      const pinnedDiffType = await provider.pinDiffType?.(requestedDiffType, gitContext.cwd ?? options.cwd) ?? requestedDiffType;
++      const resolution = resolveAvailableDiffType(gitContext, pinnedDiffType, options.requestedBase !== undefined);
+       const fallback = resolution.fallback;
+       const diffType = resolution.diffType;
+       const base = resolveInitialBase(gitContext, diffType, options.requestedBase, ownsRequestedDiffType);
+@@ -605,6 +617,7 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
+         hideWhitespace: options.hideWhitespace,
+         captureFileIdentities: provider.id === "git",
+       });
++      if (provider.id === "hg" && result.error) throw new Error(result.error);
+       const resultContext = result.gitContext ?? gitContext;
+       const effectiveContext = fallback
+         ? {
 diff --git a/tests/helpers/hg-scratch-config.ts b/tests/helpers/hg-scratch-config.ts
 new file mode 100644
 index 0000000000..d13ed67a8a

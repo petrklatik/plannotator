@@ -28,7 +28,7 @@ jobs:
       - name: Apply only G to pinned vanilla source
         run: |
           git show HEAD:audit/G.patch > exact-G.patch
-          python -c "from pathlib import Path; from hashlib import sha256; assert sha256(Path('exact-G.patch').read_bytes()).hexdigest() == 'a4a634bdd6610c59beccb72f7b3095d0d17ba73d04ae91cb5c9e5b1fe0f42194'"
+          python -c "from pathlib import Path; from hashlib import sha256; assert sha256(Path('exact-G.patch').read_bytes()).hexdigest() == '7a0015c563a0c5fc0ad66af2e8d0b99e400c7d5598ced3a0e4a570e3322983e1'"
           mkdir source
           curl -fsSL https://codeload.github.com/backnotprop/plannotator/tar.gz/c874d27b77b9e72cae5d064407932392ab506e9a | tar -xz --strip-components=1 -C source
           git apply --check --directory=source exact-G.patch
