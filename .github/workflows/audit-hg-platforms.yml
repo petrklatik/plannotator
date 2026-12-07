@@ -31,7 +31,9 @@ jobs:
           python -c "from pathlib import Path; from hashlib import sha256; assert sha256(Path('exact-G.patch').read_bytes()).hexdigest() == 'ce790c6c0316bfda2a6babdc03505f5ce40982bf7133e0fb00ed97ad135ddb4f'"
           mkdir source
           curl -fsSL https://codeload.github.com/backnotprop/plannotator/tar.gz/af36481d617da489f8a6fc898f68dfbc21e54777 | tar -xz --strip-components=1 -C source
-          (cd source && git apply --check ../exact-G.patch && git apply ../exact-G.patch)
+          git apply --check --directory=source exact-G.patch
+          git apply --directory=source exact-G.patch
+          test -f source/packages/shared/hg-core.test.ts
           python -m pip install mercurial==7.1.2
           hg --version
           bun --version
