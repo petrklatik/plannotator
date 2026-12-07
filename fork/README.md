@@ -13,6 +13,8 @@ Download the artifact from Actions, unpack the inner archive and inspect the man
 
 ## Run the pinned OMP for `external-plan`
 
+Upstream OMP API (topic E): [can1357/oh-my-pi#22187](https://github.com/can1357/oh-my-pi/pull/22187). This reference does not change the `ompCommit` pin or publish topic F.
+
 With Bun 1.4.4 and the native toolchain for your platform, build in a separate checkout; do not replace the installed `omp`:
 
 ```bash
