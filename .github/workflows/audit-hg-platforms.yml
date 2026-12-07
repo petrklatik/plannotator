@@ -1,0 +1,72 @@
+name: Audit exact G patch
+on:
+  push:
+    branches: [audit/hg-platforms-29-23]
+permissions:
+  contents: read
+jobs:
+  hg:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Apply only G to pinned vanilla source
+        run: |
+          git show HEAD:audit/G.patch > exact-G.patch
+          python -c "from pathlib import Path; from hashlib import sha256; assert sha256(Path('exact-G.patch').read_bytes()).hexdigest() == 'ce790c6c0316bfda2a6babdc03505f5ce40982bf7133e0fb00ed97ad135ddb4f'"
+          mkdir source
+          curl -fsSL https://codeload.github.com/backnotprop/plannotator/tar.gz/af36481d617da489f8a6fc898f68dfbc21e54777 | tar -xz --strip-components=1 -C source
+          (cd source && git apply --check ../exact-G.patch && git apply ../exact-G.patch)
+          python -m pip install mercurial==7.1.2
+          hg --version
+          bun --version
+          (cd source && bun install --ignore-scripts --frozen-lockfile && bun run --cwd packages/diagrams build && bash apps/pi-extension/vendor.sh)
+      - name: Run real Hg and report each result
+        working-directory: source
+        env:
+          NO_ANON_PING: '1'
+        run: |
+          status=0
+          bun run test:sandbox packages/shared/hg-core.test.ts -- --reporter=junit --reporter-outfile=hg-results.xml || status=$?
+          python - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          tests = ET.parse('hg-results.xml').findall('.//testcase')
+          counts = Counter()
+          rows = []
+          for t in tests:
+              status = 'skip' if t.find('skipped') is not None else 'fail' if any(t.find(k) is not None for k in ('error', 'failure')) else 'pass'
+              counts[status] += 1
+              rows.append(f"{status}\t{t.get('classname')} / {t.get('name')}")
+          print('\n'.join(rows))
+          print(dict(counts))
+          Path('hg-counts.txt').write_text('\n'.join(rows) + f'\n{dict(counts)}\n', encoding='utf-8')
+          import sys
+          expected = 2 if sys.platform == 'win32' else 0
+          assert len(tests) == 10 and counts['skip'] == expected and not counts['fail'], (counts, expected)
+          PY
+          test "$status" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hg-${{ matrix.os }}
+          path: |
+            source/hg-results.xml
+            source/hg-counts.txt
+          if-no-files-found: warn

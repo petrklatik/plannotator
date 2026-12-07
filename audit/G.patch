@@ -1,0 +1,1047 @@
+diff --git a/README.md b/README.md
+index e99933b22b..75ceee79fd 100644
+--- a/README.md
++++ b/README.md
+@@ -66,7 +66,7 @@ Annotate plans, specs, messages, html, then send the feedback to your agent.
+ 
+ ### Code Review
+ 
+-Review local changes or remote PRs. Comment on diffs, suggest code. Your comments go back to the agent. Works with Git, GitButler, Jujutsu (`jj`), Perforce (`p4`), GitHub, and GitLab.
++Review local changes or remote PRs. Comment on diffs, suggest code. Your comments go back to the agent. Works with Git, GitButler, Jujutsu (`jj`), Mercurial (`hg`), Perforce (`p4`), GitHub, and GitLab.
+ 
+ For a big change, start a [guided review](https://plannotator.ai/code-review#guided-review): an agent sorts the diff into chapters, the most important first.
+ 
+diff --git a/apps/hook/server/index.ts b/apps/hook/server/index.ts
+index 1df39c03a6..e049461fdb 100644
+--- a/apps/hook/server/index.ts
++++ b/apps/hook/server/index.ts
+@@ -960,7 +960,7 @@ async function resolveCliReviewOpenState(
+   options: {
+     isPRMode: boolean;
+     isWorkspace: boolean;
+-    providerId?: "git" | "gitbutler" | "jj" | "p4";
++    providerId?: "git" | "gitbutler" | "jj" | "p4" | "hg";
+     resolvedDefaultDiffType: DiffType;
+     cwd?: string;
+   },
+@@ -1855,6 +1855,7 @@ if (args[0] === "sessions") {
+         | "gitbutler"
+         | "jj"
+         | "p4"
++        | "hg"
+         | undefined;
+       const openState = await resolveCliReviewOpenState(reviewArgs, {
+         isPRMode: false,
+@@ -2977,6 +2978,7 @@ if (args[0] === "sessions") {
+         | "gitbutler"
+         | "jj"
+         | "p4"
++        | "hg"
+         | undefined;
+       const openState = await resolveCliReviewOpenState(reviewArgs, {
+         isPRMode: false,
+diff --git a/apps/opencode-plugin/commands.ts b/apps/opencode-plugin/commands.ts
+index ab8720c45e..d7a9335ce2 100644
+--- a/apps/opencode-plugin/commands.ts
++++ b/apps/opencode-plugin/commands.ts
+@@ -194,6 +194,7 @@ export async function handleReviewCommand(
+         | "gitbutler"
+         | "jj"
+         | "p4"
++        | "hg"
+         | undefined;
+       let baseResolves: boolean | undefined;
+       if (openStatePinned && reviewArgs.base !== undefined && providerId === "git") {
+diff --git a/apps/pi-extension/plannotator-browser.ts b/apps/pi-extension/plannotator-browser.ts
+index 853a16710f..c54a490280 100644
+--- a/apps/pi-extension/plannotator-browser.ts
++++ b/apps/pi-extension/plannotator-browser.ts
+@@ -764,6 +764,7 @@ async function createCodeReviewBrowserSession(
+ 					| "gitbutler"
+ 					| "jj"
+ 					| "p4"
++					| "hg"
+ 					| undefined;
+ 				let baseResolves: boolean | undefined;
+ 				if (requestedBase !== undefined && providerId === "git") {
+diff --git a/apps/pi-extension/server/serverReview.ts b/apps/pi-extension/server/serverReview.ts
+index 2cc31b9c60..0f9ca5739f 100644
+--- a/apps/pi-extension/server/serverReview.ts
++++ b/apps/pi-extension/server/serverReview.ts
+@@ -1872,7 +1872,7 @@ export async function startReviewServer(options: {
+ 	// Image preview capability advert (#1598), beside approvalNotesSupported on
+ 	// every diff payload. Off where nothing can be read: a static patch has
+ 	// no repository, and P4 drops binary files from its patch entirely.
+-	const imagePreviewSupported = !isStaticPatchMode;
++	const imagePreviewSupported = !isStaticPatchMode && sessionVcsType !== "hg";
+ 	const lfsImagePreviewSupported = imagePreviewSupported && (isPRMode || !!workspace || !sessionVcsType || sessionVcsType === "git");
+ 	const runImageRead = createConcurrencyLimiter(REVIEW_IMAGE_READ_CONCURRENCY);
+ 	const readLocalLfsImage = createLocalLfsImageReader(reviewRuntime);
+@@ -1881,11 +1881,12 @@ export async function startReviewServer(options: {
+ 	// patch). Its images (/api/review-markdown-image) follow imagePreviewSupported.
+ 	const markdownPreviewSupported = !isStaticPatchMode;
+ 	// All files capability advert (mirrors packages/server/review.ts).
+-	const repoFilesSupported = !isStaticPatchMode && sessionVcsType !== "p4";
++	const repoFilesSupported = !isStaticPatchMode && sessionVcsType !== "p4" && sessionVcsType !== "hg";
+ 	// --- All files: the repository at the diff's new side (mirrors review.ts) ---
+ 	const repoFilesUnavailable = (): RepoFilesUnavailable | null => {
+ 		if (isStaticPatchMode) return { reason: "static-patch", message: "A patch file has no repository to list." };
+ 		if (sessionVcsType === "p4") return { reason: "unsupported", message: "All files is not available for Perforce reviews." };
++		if (sessionVcsType === "hg") return { reason: "unsupported", message: "All files is not available for Mercurial reviews." };
+ 		if (!isPRMode && !workspace && !hasLocalAccess) {
+ 			return { reason: "unsupported", message: "This review has no repository to list." };
+ 		}
+diff --git a/apps/pi-extension/server/vcs.ts b/apps/pi-extension/server/vcs.ts
+index 565fc94e0d..bb22b1ec9c 100644
+--- a/apps/pi-extension/server/vcs.ts
++++ b/apps/pi-extension/server/vcs.ts
+@@ -17,6 +17,7 @@ import {
+ 	runGitDiff as runGitDiffCore,
+ } from "../generated/review-core.ts";
+ import { readFileCapped } from "../generated/repo-file.ts";
++import { hgRuntime } from "../generated/hg-node.ts";
+ import {
+ 	JJ_COLOR_FREE_ARGS,
+ 	type ReviewJjRuntime,
+@@ -28,6 +29,7 @@ import {
+ 	type VcsSelection,
+ 	createGitButlerProvider,
+ 	createGitProvider,
++	createHgProvider,
+ 	createJjProvider,
+ 	createVcsApi,
+ 	resolveAvailableDiffType,
+@@ -321,6 +323,7 @@ const api = createVcsApi([
+ 	createJjProvider(jjRuntime, reviewRuntime),
+ 	createGitButlerProvider(gitButlerRuntime),
+ 	createGitProvider(reviewRuntime),
++	createHgProvider(hgRuntime, reviewRuntime),
+ ]);
+ 
+ export const {
+diff --git a/apps/pi-extension/vendor.sh b/apps/pi-extension/vendor.sh
+index d50ed926b5..9c189aafda 100755
+--- a/apps/pi-extension/vendor.sh
++++ b/apps/pi-extension/vendor.sh
+@@ -32,7 +32,7 @@ for f in config-types storage-types workspace-status-types; do
+ done
+ 
+ # Everything else in the original flat list stays sourced from packages/shared.
+-for f in child-env cli-lookup annotate-bundle plannotator-tool prompts review-core repo-files repo-files-node review-file-filter fuzzy-path review-image review-lfs review-markdown-image review-progress generated-files feedback-archive cli-pagination jj-core gitbutler-core vcs-core review-args advertised-url review-open-state draft review-draft annotate-draft annotate-history annotate-live-version pr-types pr-context-live pr-artifact-document pr-marked pr-gitlab-versions pr-provider pr-stack pr-gitlab-stack pr-github pr-github-account pr-gitlab pr-gitlab-file-threads pr-bitbucket pr-forgejo checklist integrations-common notion repo reference-common markdown-extensions resolve-file doc-resolve file-browser-watch-core file-browser-files annotate-reference-roots-node worktree worktree-pool html-to-markdown html-diff html-assets html-assets-node byte-range open-in-locate app-html packed-app diagram-engine-assets sem-diff-assets url-to-markdown annotate-args annotate-target at-reference review-workspace-node review-workspace pfm-reminder improvement-hooks code-nav repo-file data-dir semantic-diff-types call-flow-types call-flow-languages call-flow-pack-locks call-flow-install-lock call-flow call-flow-install single-flight source-save-node review-profiles guide-store review-guide-open guide-instructions-store commit-avatars commit-history port-range annotate-client-lease annotate-decision archive-mode tailscale live-proxy-port plannotator-server-marker plannotator-ports live-proxy-core live-probe live-proxy-node loopback-host loopback-proxy tailnet-audience this-machine-reader reference-reader host-control request-origin request-host path-segment local-image update-check system-trusted-ca daily-ping usage-report star-ask launch-switch browser-intent agent-program package-metadata package-changes-service ref-cards ref-cards-node profile-cards review-live review-agent-gone review-agent-gone-words sem-diff-opinion sem-diff-openai tool-state theme-files linear-cards; do
++for f in child-env cli-lookup annotate-bundle plannotator-tool prompts review-core repo-files repo-files-node review-file-filter fuzzy-path review-image review-lfs review-markdown-image review-progress generated-files feedback-archive cli-pagination jj-core hg-core hg-node gitbutler-core vcs-core review-args advertised-url review-open-state draft review-draft annotate-draft annotate-history annotate-live-version pr-types pr-context-live pr-artifact-document pr-marked pr-gitlab-versions pr-provider pr-stack pr-gitlab-stack pr-github pr-github-account pr-gitlab pr-gitlab-file-threads pr-bitbucket pr-forgejo checklist integrations-common notion repo reference-common markdown-extensions resolve-file doc-resolve file-browser-watch-core file-browser-files annotate-reference-roots-node worktree worktree-pool html-to-markdown html-diff html-assets html-assets-node byte-range open-in-locate app-html packed-app diagram-engine-assets sem-diff-assets url-to-markdown annotate-args annotate-target at-reference review-workspace-node review-workspace pfm-reminder improvement-hooks code-nav repo-file data-dir semantic-diff-types call-flow-types call-flow-languages call-flow-pack-locks call-flow-install-lock call-flow-install call-flow single-flight source-save-node review-profiles guide-store review-guide-open guide-instructions-store commit-avatars commit-history port-range annotate-client-lease annotate-decision archive-mode tailscale live-proxy-port plannotator-server-marker plannotator-ports live-proxy-core live-probe live-proxy-node loopback-host loopback-proxy tailnet-audience this-machine-reader reference-reader host-control request-origin request-host path-segment local-image update-check system-trusted-ca daily-ping usage-report star-ask launch-switch browser-intent agent-program package-metadata package-changes-service ref-cards ref-cards-node profile-cards review-live review-agent-gone review-agent-gone-words sem-diff-opinion sem-diff-openai tool-state theme-files linear-cards; do
+   src="../../packages/shared/$f.ts"
+   # Shared modules that import browser-safe siblings from @plannotator/core
+   # (e.g. guide-store → core/guide-format): generated/ is flat and vendors the
+diff --git a/docs/agent-guides/code-review.md b/docs/agent-guides/code-review.md
+index e8ca7270f1..429863275e 100644
+--- a/docs/agent-guides/code-review.md
++++ b/docs/agent-guides/code-review.md
+@@ -6,7 +6,7 @@ User runs /plannotator-review command
+ Claude Code: plannotator review subcommand runs
+ OpenCode: event handler intercepts command
+         ↓
+-VCS provider captures local changes (Git, GitButler, JJ, or P4 where supported). When review runs from a
++VCS provider captures local changes (Git, GitButler, JJ, Mercurial, or P4 where supported). When review runs from a
+ non-VCS parent that contains nested Git/JJ/GitButler repos, child diffs are combined with
+ folder-prefixed paths.
+         ↓
+@@ -21,6 +21,15 @@ Approve → approved prompt sent to agent session (with the note/annotations whe
+ Local Perforce reviews open the default changelist when it has files. Otherwise
+ they open the first numbered changelist with files in the provider's list.
+ 
++Mercurial reviews in the CLI and Pi extension default to `hg-uncommitted`
++(first parent to working copy, including untracked and missing files; no
++subrepositories). During merges, switch to `hg-uncommitted-p2` for the other
++parent. Use `review --diff-type hg-commit:<rev>` or `hg-commit-p2:<rev>` for a
++changeset, and `hg-range:<base>..<end>` for two revisions. Literal local
++revision names are resolved when the review opens; revset expressions are not
++accepted. Resolve merge conflicts and reconcile removed files still on disk
++before opening a working-copy review.
++
+ ### When the agent that asked for a review is gone
+ 
+ A local code review's server used to stay until its tab closed or the machine
+diff --git a/packages/core/diff-type.ts b/packages/core/diff-type.ts
+index 8a2fb8af4d..d282baf431 100644
+--- a/packages/core/diff-type.ts
++++ b/packages/core/diff-type.ts
+@@ -27,10 +27,31 @@ export type DiffType =
+   | `jj-commit:${string}`
+   | `worktree:${string}`
+   | `gitbutler:${string}`
++  | "hg-uncommitted"
++  | "hg-uncommitted-p2"
++  | `hg-commit:${string}`
++  | `hg-commit-p2:${string}`
++  | `hg-range:${string}`
+   | "static-patch"
+   | "p4-default"
+   | `p4-changelist:${string}`;
+ 
++/** CLI names may be literal symbols; only resolved node IDs enter review sessions. */
++export function parseHgDiffType(value: string) {
++  if (value === "hg-uncommitted" || value === "hg-uncommitted-p2") {
++    return { kind: "working", parent: value === "hg-uncommitted-p2" ? 1 : 0 } as const;
++  }
++  const isSymbol = (s: string) => s === "." || (/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(s) && !s.includes(".."));
++  const [kind, revisions] = value.split(":");
++  if (!revisions || value !== `${kind}:${revisions}`) return null;
++  if ((kind === "hg-commit" || kind === "hg-commit-p2") && isSymbol(revisions)) {
++    return { kind: "commit", parent: kind === "hg-commit-p2" ? 1 : 0, end: revisions } as const;
++  }
++  const [base, end, extra] = revisions.split("..");
++  return kind === "hg-range" && base && end && extra === undefined && isSymbol(base) && isSymbol(end)
++    ? { kind: "range", base, end } as const : null;
++}
++
+ export function parseRemoteBookmark(target: string): { name: string; remote: string } | null {
+   const at = target.lastIndexOf("@");
+   if (at <= 0 || at === target.length - 1) return null;
+diff --git a/packages/server/review.ts b/packages/server/review.ts
+index 9257c47eec..5345ee99c0 100644
+--- a/packages/server/review.ts
++++ b/packages/server/review.ts
+@@ -468,7 +468,7 @@ export async function startReviewServer(
+   // Image preview capability advert (#1598), beside approvalNotesSupported on
+   // every diff payload. Off where nothing can be read: a static patch has
+   // no repository, and P4 drops binary files from its patch entirely.
+-  const imagePreviewSupported = !isStaticPatchMode && gitContext?.vcsType !== "p4";
++  const imagePreviewSupported = !isStaticPatchMode && gitContext?.vcsType !== "p4" && gitContext?.vcsType !== "hg";
+   // Markdown preview capability advert: the preview renders the full file, so
+   // it is offered wherever /api/file-content can read one (never a static
+   // patch). Its images (/api/review-markdown-image) follow imagePreviewSupported.
+@@ -477,7 +477,7 @@ export async function startReviewServer(
+   // markdownPreviewSupported on every diff payload. A session that has it can
+   // still answer `available: false` (a PR without a checkout whose platform
+   // cannot list, a listing that failed); the tree then says why.
+-  const repoFilesSupported = !isStaticPatchMode && gitContext?.vcsType !== "p4";
++  const repoFilesSupported = !isStaticPatchMode && gitContext?.vcsType !== "p4" && gitContext?.vcsType !== "hg";
+   const runImageRead = createConcurrencyLimiter(REVIEW_IMAGE_READ_CONCURRENCY);
+   const readLocalLfsImage = createLocalLfsImageReader(gitRuntime);
+   const sourceKindAdvert = isStaticPatchMode
+@@ -3761,6 +3761,9 @@ export async function startReviewServer(
+             if (sessionVcsType === "p4") {
+               return { reason: "unsupported", message: "All files is not available for Perforce reviews." };
+             }
++            if (sessionVcsType === "hg") {
++              return { reason: "unsupported", message: "All files is not available for Mercurial reviews." };
++            }
+             if (!isPRMode && !workspace && !hasLocalAccess) {
+               return { reason: "unsupported", message: "This review has no repository to list." };
+             }
+diff --git a/packages/server/vcs.ts b/packages/server/vcs.ts
+index f22ee9b706..c7fd23125c 100644
+--- a/packages/server/vcs.ts
++++ b/packages/server/vcs.ts
+@@ -5,6 +5,7 @@ import {
+   createGitButlerProvider,
+   createGitProvider,
+   createJjProvider,
++  createHgProvider,
+   createVcsApi,
+   resolveAvailableDiffType,
+   resolveInitialDiffType,
+@@ -18,6 +19,7 @@ import {
+ import { runtime as gitRuntime } from "./git";
+ import { runtime as gitButlerRuntime } from "./gitbutler";
+ import { runtime as jjRuntime } from "./jj";
++import { hgRuntime } from "@plannotator/shared/hg-node";
+ 
+ const p4Provider: VcsProvider = {
+   id: "p4",
+@@ -45,6 +47,7 @@ const api = createVcsApi([
+   createJjProvider(jjRuntime, gitRuntime),
+   createGitButlerProvider(gitButlerRuntime),
+   createGitProvider(gitRuntime),
++  createHgProvider(hgRuntime, gitRuntime),
+   p4Provider,
+ ]);
+ 
+diff --git a/packages/shared/hg-core.test.ts b/packages/shared/hg-core.test.ts
+new file mode 100644
+index 0000000..bf66265
+--- /dev/null
++++ b/packages/shared/hg-core.test.ts
+@@ -0,0 +1,226 @@
++import { afterEach, describe, expect, test } from "bun:test";
++import { createHash } from "node:crypto";
++import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { parseDiffToFiles } from "@plannotator/core/diff-files";
++import { hasHg, scratchHg } from "../../tests/helpers/hg-scratch-config";
++import { prepareLocalReviewDiff, runVcsDiff, gitRuntime } from "../server/vcs";
++import { prepareLocalReviewDiff as preparePiReview } from "../../apps/pi-extension/server/vcs";
++import { parseReviewArgs } from "./review-args";
++import type { DiffType } from "./review-core";
++
++const roots: string[] = [];
++afterEach(() => {
++  for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true });
++});
++function fixture() {
++  const root = mkdtempSync(join(tmpdir(), "plannotator-hg-"));
++  roots.push(root);
++  const hg = (args: string[], code?: number) => scratchHg(root, args, code);
++  hg(["init"]);
++  const put = (path: string, text: string | Buffer) => writeFileSync(join(root, path), text);
++  const commit = (title: string) => {
++    hg(["commit", "-m", title]);
++    return hg(["log", "-r", ".", "-T", "{node}"]);
++  };
++  const diff = (id: DiffType = "hg-uncommitted") => runVcsDiff(id, "", root);
++  return { root, hg, put, commit, diff };
++}
++const opts = (cwd: string, requestedDiffType?: DiffType) => ({ cwd, requestedDiffType, configuredDiffType: "since-base" as const });
++const digest = (text: string) => createHash("sha256").update(text).digest("hex");
++
++async function applyToBase(root: string, base: string, patch: string) {
++  const scratch = mkdtempSync(join(tmpdir(), "plannotator-hg-apply-"));
++  roots.push(scratch);
++  const tree = join(scratch, "tree");
++  scratchHg(root, ["archive", "--config", "ui.archivemeta=false", "-r", base, tree]);
++  const patchFile = join(scratch, "review.diff");
++  writeFileSync(patchFile, patch);
++  const result = await gitRuntime.runGit(["apply", "--binary", patchFile], { cwd: tree });
++  expect(result.exitCode).toBe(0);
++  const snapshot = (dir: string) => {
++    const files = new Map<string, { link: string } | { executable: boolean; sha256: string }>();
++    const visit = (prefix: string) => {
++      for (const name of readdirSync(join(dir, prefix))) {
++        if (!prefix && name === ".hg") continue;
++        const relative = prefix ? `${prefix}/${name}` : name;
++        const path = join(dir, relative);
++        const info = lstatSync(path);
++        if (info.isDirectory()) visit(relative);
++        else if (info.isSymbolicLink()) files.set(relative, { link: readlinkSync(path) });
++        else files.set(relative, {
++          executable: Boolean(info.mode & 0o111),
++          sha256: createHash("sha256").update(readFileSync(path)).digest("hex"),
++        });
++      }
++    };
++    visit("");
++    return files;
++  };
++  expect(snapshot(tree)).toEqual(snapshot(root));
++}
++
++for (const mode of ["hg-commit:heads(all())", "hg-commit:foo'bar", "hg-range:a..b..c", "hg-commit:a b"]) {
++  test(`rejects unsafe Hg selector ${mode}`, () => {
++    expect(parseReviewArgs(["--diff-type", mode]).errors[0]).toContain("Unknown diff type");
++  });
++}
++
++describe.skipIf(!hasHg())("Mercurial provider", () => {
++  test.skipIf(process.platform === "win32")("renders working changes in both runtime adapters, including modes and copy metadata", async () => {
++    const { root, hg, put, commit, diff } = fixture();
++    for (const name of ["modify", "remove", "missing", "copy source", "rename source", "mode"]) put(name, `before ${name}\n`);
++    put("binary", Buffer.from([0, 1, 2]));
++    mkdirSync(join(root, "nested", "deeper"), { recursive: true });
++    put("nested/deeper/modify", "before nested edit\n");
++    put("nested/deeper/missing", "before nested removal\n");
++    hg(["add"]);
++    const base = commit("base");
++    put("modify", "after1 modify\n");
++    put("staged", "added\n");
++    put("untracked space", "untracked\n");
++    put("nested/deeper/modify", "after nested edit\n");
++    put("nested/deeper/untracked", "nested untracked\n");
++    unlinkSync(join(root, "nested", "deeper", "missing"));
++    put("-option", "literal filename\n");
++    put("binary", Buffer.from([0, 1, 3]));
++    symlinkSync("modify", join(root, "link"));
++    hg(["add", "staged", "link"]);
++    chmodSync(join(root, "mode"), 0o755);
++    hg(["remove", "remove"]);
++    hg(["copy", "copy source", "copy target"]);
++    unlinkSync(join(root, "copy source"));
++    hg(["rename", "rename source", "rename target"]);
++    unlinkSync(join(root, "missing"));
++    const initial = await prepareLocalReviewDiff(opts(join(root, "nested")));
++    expect(initial.error).toBeUndefined();
++    const files = Object.fromEntries(parseDiffToFiles(initial.rawPatch).map(file => [file.path, file]));
++    expect(files.modify?.status).toBe("modified");
++    expect(files.staged?.status).toBe("added");
++    expect(files.remove?.status).toBe("deleted");
++    expect(files.missing?.patch).toContain("-before missing");
++    expect(files["untracked space"]?.status).toBe("added");
++    expect(files["-option"]?.patch).toContain("+literal filename");
++    expect(files["copy target"]?.patch).toContain("copy from copy source");
++    expect(files["rename target"]?.patch).toContain("rename from rename source");
++    expect(files.binary?.patch).toContain("GIT binary patch");
++    expect(files.link?.patch).toContain("new file mode 120000");
++    expect(files.mode?.patch).toContain("new mode 100755");
++    expect(files["copy source"]?.status).toBe("deleted");
++    await applyToBase(root, base, initial.rawPatch);
++    const pi = await preparePiReview(opts(root));
++    expect(pi).toMatchObject({ rawPatch: initial.rawPatch, diffType: "hg-uncommitted", gitContext: { vcsType: "hg" } });
++    put(".hg/hgrc", "[diff]\nnoprefix=true\nnobinary=true\nshowfunc=true\nignorews=true\nignorewsamount=true\nignoreblanklines=true\nignorewseol=true\nword-diff=true\n");
++    expect((await diff()).patch).toBe(initial.rawPatch);
++    put("modify", "after2 modify\n");
++    expect(digest((await diff()).patch)).not.toBe(digest(initial.rawPatch));
++    put("remove", "recreated\n");
++    expect(await diff()).toMatchObject({ patch: "", error: '"remove" is marked removed but present on disk; delete it or hg add it, then reopen.' });
++    await expect(preparePiReview(opts(root))).rejects.toThrow('"remove" is marked removed but present on disk');
++  }, 12_000);
++
++  test("pins symbolic commit/range endpoints and compares both merge parents", async () => {
++    const { root, hg, put, commit, diff } = fixture();
++    put("initial", "base\n");
++    hg(["add", "initial"]);
++    const initial = commit("base");
++    put("left", "left\n");
++    hg(["add", "left"]);
++    const left = commit("left");
++    hg(["update", "-r", initial]);
++    put("right", "right\n");
++    hg(["add", "right"]);
++    const right = commit("right");
++    hg(["merge", "-r", left]);
++    const p1 = await prepareLocalReviewDiff(opts(root));
++    expect(p1.gitContext.diffOptions.map(option => option.id)).toContain("hg-uncommitted-p2");
++    expect(p1.rawPatch).toContain("+left");
++    expect(p1.rawPatch).not.toContain("+right");
++    expect((await diff("hg-uncommitted-p2")).patch).toContain("+right");
++    const merge = commit("merge");
++    hg(["bookmark", "merged"]);
++    const prepared = await prepareLocalReviewDiff(opts(root, "hg-commit-p2:merged"));
++    expect(prepared.diffType).toBe(`hg-commit-p2:${merge}`);
++    expect(prepared.rawPatch).toContain("+right");
++    expect((await diff(`hg-commit:${merge}`)).patch).toContain("+left");
++    const range = await prepareLocalReviewDiff(opts(root, `hg-range:${right}..merged`));
++    expect(range.diffType).toBe(`hg-range:${right}..${merge}`);
++    expect(range.rawPatch).toContain("+left");
++    expect((await diff("hg-uncommitted-p2")).error).toContain("no second parent");
++  }, 15_000);
++
++  test("compares an untracked replacement to its tracked version in p2", async () => {
++    const { hg, root, put, commit, diff } = fixture();
++    put("overlap", "base version\n");
++    hg(["add", "overlap"]);
++    const base = commit("base");
++    put("second", "right\n");
++    hg(["add", "second"]);
++    const p2 = commit("right");
++    hg(["update", "-r", base]);
++    hg(["remove", "overlap"]);
++    commit("left");
++    hg(["merge", "-r", p2]);
++    put("overlap", "physical replacement\n");
++    expect(hg(["status", "--unknown"])).toBe("? overlap");
++    const review = await diff("hg-uncommitted-p2");
++    expect(review.error).toBeUndefined();
++    const replacement = parseDiffToFiles(review.patch).filter(entry => entry.path === "overlap");
++    expect(replacement).toHaveLength(1);
++    expect(replacement[0]?.status).toBe("modified");
++    expect(replacement[0]?.patch).toContain("-base version\n+physical replacement");
++    await applyToBase(root, p2, review.patch);
++  }, 10_000);
++
++  test("refuses an unresolved working-copy conflict even when viewing p2", async () => {
++    const { hg, put, commit, diff } = fixture();
++    put("conflict", "base\n");
++    hg(["add", "conflict"]);
++    const base = commit("base");
++    put("conflict", "left\n");
++    const left = commit("left");
++    hg(["update", "-r", base]);
++    put("conflict", "right\n");
++    commit("right");
++    hg(["merge", "-r", left], 1);
++    expect(await diff("hg-uncommitted-p2")).toMatchObject({ patch: "", error: 'Unresolved Mercurial merge: "conflict".' });
++  }, 8_000);
++
++  test("uses the nearest Git or Mercurial root", async () => {
++    const { root } = fixture();
++    const git = join(root, "git");
++    mkdirSync(git);
++    expect((await gitRuntime.runGit(["init", "-q"], { cwd: git })).exitCode).toBe(0);
++    const nestedHg = join(git, "nested-hg");
++    mkdirSync(nestedHg);
++    scratchHg(nestedHg, ["init"]);
++    expect((await prepareLocalReviewDiff(opts(git))).gitContext.vcsType).toBe("git");
++    expect((await preparePiReview(opts(nestedHg))).gitContext.vcsType).toBe("hg");
++    // Unknown repository requirements make native `hg root` fail. Ownership
++    // still belongs to the nearer Hg checkout; do not review the outer Git.
++    writeFileSync(join(nestedHg, ".hg", "requires"), "not-a-real-hg-requirement\n");
++    scratchHg(nestedHg, ["root"], 255);
++    await expect(preparePiReview(opts(nestedHg))).rejects.toThrow("not-a-real-hg-requirement");
++  }, 8_000);
++
++  test.skipIf(process.platform === "win32")("does not fall back to containing Git when hg is missing", async () => {
++    const { root } = fixture();
++    const outer = join(root, "git");
++    const nestedHg = join(outer, "hg");
++    const bin = join(root, "bin");
++    mkdirSync(nestedHg, { recursive: true });
++    mkdirSync(bin);
++    scratchHg(nestedHg, ["init"]);
++    expect((await gitRuntime.runGit(["init", "-q"], { cwd: outer })).exitCode).toBe(0);
++    symlinkSync(Bun.which("git")!, join(bin, "git"));
++    const previousPath = process.env.PATH;
++    try {
++      process.env.PATH = bin;
++      await expect(preparePiReview(opts(nestedHg))).rejects.toThrow("hg executable not found");
++    } finally {
++      if (previousPath === undefined) delete process.env.PATH;
++      else process.env.PATH = previousPath;
++    }
++  }, 8_000);
++});
+diff --git a/packages/shared/hg-core.ts b/packages/shared/hg-core.ts
+new file mode 100644
+index 0000000000..22ce293588
+--- /dev/null
++++ b/packages/shared/hg-core.ts
+@@ -0,0 +1,242 @@
++import { lstat, mkdtemp, rm, symlink } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join, resolve } from "node:path";
++import { parseHgDiffType } from "@plannotator/core/diff-type";
++import { parseDiffToFiles } from "@plannotator/core/diff-files";
++import { MAX_REVIEW_FILE_CONTENT_BYTES, diffUntrackedPaths, validateFilePath, type DiffType, type GitCommandResult, type GitDiffOptions, type ReviewGitRuntime } from "./review-core";
++import { readRepoFile } from "./repo-file";
++import type { VcsProvider } from "./vcs-core";
++
++export interface ReviewHgRuntime {
++  getRoot(cwd?: string): Promise<string | null>;
++  runHg(args: string[], cwd?: string, maxOutputBytes?: number): Promise<GitCommandResult>;
++}
++
++const NULL = "0".repeat(40);
++const WDIR = "f".repeat(40);
++const isNode = (node: string) => /^[0-9a-f]{40}$/.test(node) && node !== WDIR;
++const literal = (revision: string) => `'${revision}'`;
++const file = (path: string) => `filepath:${path}`;
++const diffArgs = [
++  "diff", "--git", "--binary", "--nodates", "-U3",
++  ...["noprefix", "nobinary", "showfunc", "ignorews", "ignorewsamount", "ignoreblanklines", "ignorewseol", "word-diff", "merge"]
++    .flatMap(key => ["--config", `diff.${key}=false`]),
++  "--config", "experimental.extendedheader.similarity=false",
++  "--config", "experimental.extendedheader.index=0",
++  "--config", "experimental.xdiff=false",
++];
++
++type HgMode = NonNullable<ReturnType<typeof parseHgDiffType>>;
++type Status = { path: string; status: string };
++
++function checked(result: GitCommandResult, operation: string): string {
++  if (result.truncated || result.exitCode !== 0) {
++    throw new Error(result.stderr.trim() || `hg ${operation} failed`);
++  }
++  return result.stdout;
++}
++
++function assertPath(path: string) {
++  validateFilePath(path);
++  if (!path || path.includes("\0")) throw new Error("Invalid Mercurial file path.");
++}
++
++async function present(path: string): Promise<boolean> {
++  try {
++    await lstat(path);
++    return true;
++  } catch (error) {
++    const code = (error as NodeJS.ErrnoException).code;
++    if (code === "ENOENT" || code === "ENOTDIR") return false;
++    throw error;
++  }
++}
++
++export function createHgProvider(runtime: ReviewHgRuntime, gitRuntime: ReviewGitRuntime): VcsProvider {
++  const { getRoot } = runtime;
++
++  async function rootFor(cwd?: string) {
++    const root = await getRoot(cwd);
++    if (!root) throw new Error("Mercurial repository not found.");
++    return root;
++  }
++
++  async function hg(root: string, args: string[]) {
++    return checked(await runtime.runHg(args, root), args[0]!);
++  }
++
++  async function revisions(root: string) {
++    const parents = (await hg(root, ["parents", "-T", "{node}\\n"])).trim().split(/\s+/).filter(Boolean);
++    if (parents.length > 2 || !parents.every(isNode)) throw new Error("Invalid Mercurial working-copy parents.");
++    return parents;
++  }
++
++  async function nodeFor(root: string, name: string) {
++    if (isNode(name)) return name;
++    const node = (await hg(root, ["log", "-r", literal(name), "-T", "{node}\\n"])).trim();
++    if (!isNode(node)) throw new Error(`Mercurial revision ${name} must name one committed revision.`);
++    return node;
++  }
++
++  async function endpoints(root: string, mode: HgMode) {
++    if (mode.kind === "working") {
++      const parents = await revisions(root);
++      if (mode.parent && !parents[1]) throw new Error("The Mercurial working copy has no second parent.");
++      return { base: parents[mode.parent] ?? NULL };
++    }
++    if (!isNode(mode.end)) throw new Error("Mercurial review requires a pinned changeset node ID.");
++    if (mode.kind === "range") {
++      if (!isNode(mode.base)) throw new Error("Mercurial review requires a pinned base node ID.");
++      return { base: mode.base, end: mode.end };
++    }
++    const template = mode.parent ? "{p2node}\\n" : "{p1node}\\n";
++    const base = (await hg(root, ["log", "-r", literal(mode.end), "-T", template])).trim();
++    if (!isNode(base)) throw new Error("Invalid Mercurial changeset parent.");
++    if (mode.parent && base === NULL) throw new Error("The Mercurial changeset has no second parent.");
++    return { base, end: mode.end };
++  }
++
++  async function diffReplacements(root: string, base: string, paths: string[], options?: GitDiffOptions) {
++    const scratch = await mkdtemp(join(tmpdir(), "plannotator-hg-base-"));
++    try {
++      await hg(root, ["archive", "--config", "ui.archivemeta=false", "-r", literal(base),
++        ...paths.flatMap(path => ["-I", file(path)]), join(scratch, "a")]);
++      await symlink(root, join(scratch, "b"), "junction");
++      let patch = "";
++      for (const path of paths) {
++        const info = await gitRuntime.getFileInfo(root, path);
++        if (!info?.isFile && !info?.isSymbolicLink) throw new Error(`Cannot read untracked Mercurial file ${JSON.stringify(path)}.`);
++        const result = await gitRuntime.runGit([
++          "diff", "--no-index", "--no-prefix", "--no-ext-diff", "--no-textconv", "--binary", "-U3",
++          ...(options?.hideWhitespace ? ["-w"] : []), "--", `a/${path}`, `b/${path}`,
++        ], { cwd: scratch, maxOutputBytes: 32 * 1024 * 1024 });
++        if (result.truncated || (result.exitCode !== 0 && result.exitCode !== 1)) {
++          throw new Error(result.stderr.trim() || `Cannot compare Mercurial path ${JSON.stringify(path)}.`);
++        }
++        patch += result.stdout;
++      }
++      return patch;
++    } finally {
++      await rm(scratch, { recursive: true, force: true });
++    }
++  }
++
++  async function workingPatch(root: string, base: string, options?: GitDiffOptions) {
++    const [statusText, resolveText] = await Promise.all([
++      hg(root, ["status", "--copies", "-Tjson"]),
++      hg(root, ["resolve", "--list", "-Tjson"]),
++    ]);
++    const unresolved = (JSON.parse(resolveText) as { path: string; mergestatus: string }[])
++      .filter(row => row.mergestatus === "U").map(row => row.path);
++    if (unresolved.length) throw new Error(`Unresolved Mercurial merge: ${unresolved.map(path => JSON.stringify(path)).join(", ")}.`);
++
++    const missing = new Set<string>();
++    const untracked = new Set<string>();
++    for (const { path, status } of JSON.parse(statusText) as Status[]) {
++      if (status !== "R" && status !== "!" && status !== "?") continue;
++      assertPath(path);
++      if (status === "R" && await present(resolve(root, path))) {
++        throw new Error(`${JSON.stringify(path)} is marked removed but present on disk; delete it or hg add it, then reopen.`);
++      }
++      if (status === "!") missing.add(path);
++      if (status === "?") untracked.add(path);
++    }
++
++    const args = [...diffArgs, ...(options?.hideWhitespace ? ["-w"] : []), "-r", literal(base)];
++    let patch = await hg(root, args);
++    const replacements: string[] = [];
++    if (missing.size || untracked.size) {
++      const files = parseDiffToFiles(patch);
++      if (files.reduce((length, entry) => length + entry.patch.length, 0) !== patch.length) {
++        throw new Error("Mercurial produced a patch with an unreadable file header.");
++      }
++      const keep = files.filter(entry => {
++        if (entry.status === "deleted") {
++          missing.delete(entry.path);
++          if (untracked.delete(entry.path)) {
++            replacements.push(entry.path);
++            return false;
++          }
++        } else if (entry.oldPath && entry.patch.includes("\nrename from ")) {
++          missing.delete(entry.oldPath);
++        }
++        return true;
++      });
++      if (replacements.length) patch = keep.map(entry => entry.patch).join("");
++    }
++    if (missing.size) {
++      // Hg normally omits physical deletions from `diff -r BASE`. Diff just
++      // those paths from BASE to null to retain the original bytes and mode.
++      patch += await hg(root, [...args, "-r", literal(NULL), ...[...missing].sort().flatMap(path => ["-I", file(path)])]);
++    }
++    if (untracked.size) {
++      const paths = [...untracked].sort();
++      for (const path of paths) {
++        const info = await gitRuntime.getFileInfo(root, path);
++        if (!info?.isFile && !info?.isSymbolicLink) throw new Error(`Cannot read untracked Mercurial file ${JSON.stringify(path)}.`);
++      }
++      const { diff } = await diffUntrackedPaths(gitRuntime, root, paths, options, "strict", true);
++      patch += diff;
++    }
++    if (replacements.length) patch += await diffReplacements(root, base, replacements, options);
++    return patch;
++  }
++
++  return {
++    id: "hg",
++    getRoot,
++    async detect(cwd) { return (await getRoot(cwd)) !== null; },
++    ownsDiffType(diffType) { return parseHgDiffType(diffType) !== null; },
++    async pinDiffType(diffType, cwd) {
++      const mode = parseHgDiffType(diffType);
++      if (!mode || mode.kind === "working") return diffType;
++      const root = cwd ?? await rootFor();
++      const end = await nodeFor(root, mode.end);
++      if (mode.kind === "range") return `hg-range:${await nodeFor(root, mode.base)}..${end}`;
++      return mode.parent ? `hg-commit-p2:${end}` : `hg-commit:${end}`;
++    },
++    async getContext(cwd) {
++      const root = await rootFor(cwd);
++      const [parents, branch] = await Promise.all([revisions(root), hg(root, ["branch"])]);
++      const diffOptions = [{ id: "hg-uncommitted", label: "Working copy vs first parent (no subrepos)" }];
++      if (parents[1]) diffOptions.push({ id: "hg-uncommitted-p2", label: "Working copy vs second parent (no subrepos)" });
++      if (parents[0]) diffOptions.push({ id: `hg-commit:${parents[0]}`, label: "Current changeset (no subrepos)" });
++      return {
++        currentBranch: branch.trim(), defaultBranch: parents[0] ?? NULL, diffOptions,
++        availableBranches: { local: [], remote: [] }, worktrees: [], vcsType: "hg", cwd: root, root,
++      };
++    },
++    async runDiff(diffType, _defaultBranch, cwd, options) {
++      const label = `${diffType} (no subrepos)`;
++      try {
++        const mode = parseHgDiffType(diffType);
++        if (!mode) throw new Error(`Invalid Mercurial diff type: ${diffType}`);
++        const root = await rootFor(cwd);
++        const { base, end } = await endpoints(root, mode);
++        const patch = end === undefined
++          ? await workingPatch(root, base, options)
++          : await hg(root, [...diffArgs, ...(options?.hideWhitespace ? ["-w"] : []), "-r", literal(base), "-r", literal(end)]);
++        return { patch, label };
++      } catch (error) {
++        return { patch: "", label, error: error instanceof Error ? error.message : String(error) };
++      }
++    },
++    async getFileContents(diffType: DiffType, _defaultBranch, path, oldPath, cwd) {
++      const mode = parseHgDiffType(diffType);
++      if (!mode) throw new Error(`Invalid Mercurial diff type: ${diffType}`);
++      assertPath(path);
++      if (oldPath !== undefined) assertPath(oldPath);
++      const root = await rootFor(cwd);
++      const { base, end } = await endpoints(root, mode);
++      async function cat(revision: string, name: string) {
++        const result = await runtime.runHg(["cat", "-r", literal(revision), "--", file(name)], root, MAX_REVIEW_FILE_CONTENT_BYTES);
++        return result.exitCode === 0 && !result.truncated ? result.stdout : null;
++      }
++      const [oldContent, newContent] = await Promise.all([
++        cat(base, oldPath ?? path),
++        end === undefined ? readRepoFile(root, path).then(result => result.ok ? result.content : null) : cat(end, path),
++      ]);
++      return { oldContent, newContent };
++    },
++  };
++}
+diff --git a/packages/shared/hg-node.ts b/packages/shared/hg-node.ts
+new file mode 100644
+index 0000000000..9be7a52471
+--- /dev/null
++++ b/packages/shared/hg-node.ts
+@@ -0,0 +1,45 @@
++import { execFile } from "node:child_process";
++import { realpath, stat } from "node:fs/promises";
++import { dirname, join } from "node:path";
++import { childEnv } from "./child-env";
++import type { ReviewHgRuntime } from "./hg-core";
++
++// Repository ownership must not fall through to a containing Git checkout
++// when Hg is unavailable or the nearest Hg checkout cannot run commands.
++async function getRoot(cwd?: string) {
++  let dir = await realpath(cwd ?? process.cwd()).catch(() => null);
++  if (!dir) return null;
++  for (;;) {
++    if (await stat(join(dir, ".hg")).then(info => info.isDirectory(), () => false)) return dir;
++    const parent = dirname(dir);
++    if (parent === dir) return null;
++    dir = parent;
++  }
++}
++
++export const hgRuntime: ReviewHgRuntime = {
++  getRoot,
++  async runHg(args, cwd, maxOutputBytes = 32 * 1024 * 1024) {
++    return new Promise(resolve => {
++      execFile("hg", args, {
++        cwd, windowsHide: true, encoding: "buffer", maxBuffer: maxOutputBytes, timeout: 15_000,
++        env: childEnv({ HGPLAIN: "1", HGPLAINEXCEPT: undefined, HGENCODING: "UTF-8" }),
++      }, (error, stdout, stderr) => {
++        if (error) {
++          resolve({
++            stdout: "", stderr: error.code === "ENOENT" ? "hg executable not found" : stderr.toString("utf8") || error.message,
++            exitCode: typeof error.code === "number" ? error.code : 1,
++            truncated: error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
++          });
++          return;
++        }
++        try {
++          const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(stdout);
++          resolve({ stdout: text, stderr: stderr.toString("utf8"), exitCode: 0 });
++        } catch {
++          resolve({ stdout: "", stderr: "Mercurial output is not valid UTF-8", exitCode: 1 });
++        }
++      });
++    });
++  },
++};
+diff --git a/packages/shared/package.json b/packages/shared/package.json
+index 2ecdbcab6d..c5d826b147 100644
+--- a/packages/shared/package.json
++++ b/packages/shared/package.json
+@@ -24,6 +24,7 @@
+     "./diff-paths": "./diff-paths.ts",
+     "./feedback-templates": "./feedback-templates.ts",
+     "./jj-core": "./jj-core.ts",
++    "./hg-node": "./hg-node.ts",
+     "./gitbutler-core": "./gitbutler-core.ts",
+     "./review-core": "./review-core.ts",
+     "./review-image": "./review-image.ts",
+diff --git a/packages/shared/review-args.ts b/packages/shared/review-args.ts
+index 611b6860b3..d6ccc2f38f 100644
+--- a/packages/shared/review-args.ts
++++ b/packages/shared/review-args.ts
+@@ -3,6 +3,7 @@ import type { DiffType } from "./review-core";
+ import { readdirSync, statSync, type Dirent } from "node:fs";
+ import { join } from "node:path";
+ import { isAbsoluteUserPath, resolveUserPath, stripWrappingQuotes } from "./resolve-file";
++import { parseHgDiffType } from "@plannotator/core/diff-type";
+ 
+ /**
+  * The flat git diff ids `review --diff-type` accepts — exactly GIT_DIFF_TYPES
+@@ -162,9 +163,9 @@ export function parseReviewArgs(input: string | string[]): ParsedReviewArgs {
+           errors.push("--diff-type may only be specified once");
+           break;
+         }
+-        if (!(REVIEW_OPEN_DIFF_TYPES as readonly string[]).includes(value)) {
++        if (!(REVIEW_OPEN_DIFF_TYPES as readonly string[]).includes(value) && !parseHgDiffType(value)) {
+           errors.push(
+-            `Unknown diff type: ${value}. Expected one of: ${REVIEW_OPEN_DIFF_TYPES.join(", ")}`,
++            `Unknown diff type: ${value}. Expected one of: ${REVIEW_OPEN_DIFF_TYPES.join(", ")}; or hg-uncommitted, hg-uncommitted-p2, hg-commit:<rev>, hg-commit-p2:<rev>, hg-range:<base>..<end>`,
+           );
+           break;
+         }
+diff --git a/packages/shared/review-core.ts b/packages/shared/review-core.ts
+index d01425bf99..19e92eb7f6 100644
+--- a/packages/shared/review-core.ts
++++ b/packages/shared/review-core.ts
+@@ -171,7 +171,7 @@ export interface GitContext {
+    *  paths are relative to it, while `cwd` may be the subfolder the review
+    *  was started from. Git only; absent when it could not be resolved. */
+   root?: string;
+-  vcsType?: "git" | "gitbutler" | "jj" | "p4";
++  vcsType?: "git" | "gitbutler" | "jj" | "p4" | "hg";
+   /** Hash of the exact GitButler branch/commit topology used for this context. */
+   gitButlerRevision?: string;
+   /** Automatic line-of-work base resolution (jj only). */
+@@ -1505,6 +1505,22 @@ async function getUntrackedFileDiffs(
+     .filter((file) => file.length > 0)
+     .map((file) => unquoteGitPath(file));
+ 
++  return diffUntrackedPaths(runtime, rootCwd, files, options, failurePolicy, includeBinaryPayloads, fileIdentities, srcPrefix, dstPrefix);
++}
++
++/** Render paths already classified as untracked by the owning VCS. */
++export async function diffUntrackedPaths(
++  runtime: ReviewGitRuntime,
++  rootCwd: string | undefined,
++  files: string[],
++  options?: GitDiffOptions,
++  failurePolicy: UntrackedFailurePolicy = "best-effort",
++  includeBinaryPayloads = false,
++  fileIdentities?: Record<string, string>,
++  srcPrefix = "a/",
++  dstPrefix = "b/",
++): Promise<{ diff: string; paths: string[] }> {
++
+   if (files.length === 0) return { diff: "", paths: [] };
+ 
+   const mapWithConcurrency = async <T, R>(
+@@ -1571,15 +1587,16 @@ async function getUntrackedFileDiffs(
+           "--no-index",
+           `--src-prefix=${srcPrefix}`,
+           `--dst-prefix=${dstPrefix}`,
++          "--",
+           "/dev/null",
+-          file,
++          file === "-" ? "./-" : file,
+         ],
+         { cwd: rootCwd },
+       );
+       // `git diff --no-index` uses 1 for a normal difference. Anything above
+       // 1 is a real read/command failure: ordinary Git stays best-effort, while
+       // authoritative callers fail closed through the strict policy.
+-      if (diffResult.exitCode !== 0 && diffResult.exitCode !== 1) {
++      if (diffResult.truncated || (diffResult.exitCode !== 0 && diffResult.exitCode !== 1)) {
+         if (failurePolicy === "best-effort") return "";
+         const stderr = diffResult.stderr.trim();
+         throw new Error(
+diff --git a/packages/shared/review-open-state.test.ts b/packages/shared/review-open-state.test.ts
+index 7a3e6fe6e0..80be20835e 100644
+--- a/packages/shared/review-open-state.test.ts
++++ b/packages/shared/review-open-state.test.ts
+@@ -38,7 +38,7 @@ describe("resolveReviewOpenState", () => {
+     expect(state.notices).toEqual([]);
+   });
+ 
+-  test.each(["gitbutler", "jj", "p4"] as const)(
++  test.each(["gitbutler", "jj", "p4", "hg"] as const)(
+     "%s + --base errors instead of accept-and-ignore",
+     (providerId) => {
+       // resolveInitialBase hard-returns the detected default on jj/gitbutler
+@@ -52,7 +52,7 @@ describe("resolveReviewOpenState", () => {
+     },
+   );
+ 
+-  test.each(["gitbutler", "jj", "p4"] as const)(
++  test.each(["gitbutler", "jj", "p4", "hg"] as const)(
+     "%s + --diff-type since-base errors instead of accept-and-ignore",
+     (providerId) => {
+       // ownsDiffType rejects git diff ids on these providers, so the request
+@@ -64,6 +64,12 @@ describe("resolveReviewOpenState", () => {
+     },
+   );
+ 
++  test("only Mercurial review accepts Hg modes", () => {
++    const parsed = { diffType: "hg-range:base..head" as const };
++    expect(resolveReviewOpenState(input({ providerId: "hg", parsed }))).toEqual({ requestedDiffType: parsed.diffType, notices: [] });
++    expect(resolveReviewOpenState(input({ providerId: "git", parsed })).error).toContain("requires a Mercurial repository");
++  });
++
+   test("workspace + either flag errors (a base parameter with nowhere to go)", () => {
+     const base = resolveReviewOpenState(
+       input({ isWorkspace: true, providerId: undefined, parsed: { base: "main" } }),
+diff --git a/packages/shared/review-open-state.ts b/packages/shared/review-open-state.ts
+index 9a14c1473f..ed889794d5 100644
+--- a/packages/shared/review-open-state.ts
++++ b/packages/shared/review-open-state.ts
+@@ -11,6 +11,7 @@
+  */
+ import type { ParsedReviewArgs } from "./review-args";
+ import type { AvailableBranches, DiffType } from "./review-core";
++import { parseHgDiffType } from "@plannotator/core/diff-type";
+ 
+ /** The diff types for which a base ref is meaningful (compareTarget.diffTypes). */
+ export const BASE_RELATIVE_DIFF_TYPES = ["since-base", "branch", "merge-base"] as const;
+@@ -21,7 +22,7 @@ export interface ReviewOpenStateInput {
+   parsed: Pick<ParsedReviewArgs, "base" | "diffType">;
+   isPRMode: boolean;
+   isWorkspace: boolean;
+-  providerId?: "git" | "gitbutler" | "jj" | "p4";
++  providerId?: "git" | "gitbutler" | "jj" | "p4" | "hg";
+   /** resolveDefaultDiffType(config) — the diff the session would open on without flags. */
+   resolvedDefaultDiffType: DiffType;
+   /** Result of the CLI-side `git rev-parse --verify` probe; undefined = not probed. */
+@@ -90,6 +91,13 @@ export function resolveReviewOpenState(input: ReviewOpenStateInput): ReviewOpenS
+         : "--diff-type is not supported in Perforce sessions.",
+     );
+   }
++  if (input.providerId === "hg") {
++    if (base !== undefined) return fail("--base is not supported in Mercurial sessions; use --diff-type hg-range:<base>..<end>.");
++    return diffType && parseHgDiffType(diffType)
++      ? { requestedDiffType: diffType, notices: [] }
++      : fail("--diff-type is not supported for that mode in Mercurial sessions; use an hg diff type.");
++  }
++  if (diffType && parseHgDiffType(diffType)) return fail("This diff type requires a Mercurial repository.");
+ 
+   if (base !== undefined) {
+     // Explicit contradiction: the caller stated both, and the stated diff type
+diff --git a/packages/shared/vcs-core.ts b/packages/shared/vcs-core.ts
+index caba3aa0d4..bf68200161 100644
+--- a/packages/shared/vcs-core.ts
++++ b/packages/shared/vcs-core.ts
+@@ -51,6 +51,8 @@ import {
+   parseGitButlerDiffType,
+   runGitButlerDiff,
+ } from "./gitbutler-core";
++import { parseHgDiffType } from "@plannotator/core/diff-type";
++export { createHgProvider } from "./hg-core";
+ 
+ export type {
+   DiffOption,
+@@ -78,6 +80,7 @@ export interface VcsProvider {
+   detect(cwd?: string): Promise<boolean>;
+   getRoot?(cwd?: string): Promise<string | null>;
+   ownsDiffType(diffType: string): boolean;
++  pinDiffType?(diffType: DiffType, cwd?: string): Promise<DiffType>;
+   canStageFiles?(diffType: string): boolean;
+   getContext(cwd?: string): Promise<GitContext>;
+   runDiff(diffType: DiffType, defaultBranch: string, cwd?: string, options?: GitDiffOptions): Promise<DiffResult>;
+@@ -135,7 +138,7 @@ export interface VcsSnapshot {
+   cleanup(): void;
+ }
+ 
+-export type VcsSelection = "auto" | "git" | "gitbutler" | "jj" | "p4";
++export type VcsSelection = "auto" | "git" | "gitbutler" | "jj" | "p4" | "hg";
+ 
+ export interface VcsApi {
+   detectVcs(cwd?: string): Promise<VcsProvider>;
+@@ -499,6 +502,8 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
+         return "JJ";
+       case "p4":
+         return "P4";
++      case "hg":
++        return "Mercurial";
+     }
+   }
+ 
+@@ -584,6 +589,12 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
+ 
+     async prepareLocalReviewDiff(options: PrepareLocalReviewDiffOptions): Promise<PreparedLocalReviewDiff> {
+       const { provider, gitContext } = await getContextWithProvider(options.cwd, options.vcsType);
++      if (provider.id === "hg" && options.requestedBase !== undefined) {
++        throw new Error("--base is not supported in Mercurial sessions; use an hg-range diff type.");
++      }
++      if (options.requestedDiffType && parseHgDiffType(options.requestedDiffType) && provider.id !== "hg") {
++        throw new Error("This diff type requires a Mercurial repository.");
++      }
+       const ownsRequestedDiffType = options.requestedDiffType !== undefined
+         && provider.ownsDiffType(options.requestedDiffType);
+       const requestedDiffType = resolveRequestedDiffType(
+@@ -592,7 +603,8 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
+         options.requestedDiffType,
+         options.configuredDiffType,
+       );
+-      const resolution = resolveAvailableDiffType(gitContext, requestedDiffType, options.requestedBase !== undefined);
++      const pinnedDiffType = await provider.pinDiffType?.(requestedDiffType, gitContext.cwd ?? options.cwd) ?? requestedDiffType;
++      const resolution = resolveAvailableDiffType(gitContext, pinnedDiffType, options.requestedBase !== undefined);
+       const fallback = resolution.fallback;
+       const diffType = resolution.diffType;
+       const base = resolveInitialBase(gitContext, diffType, options.requestedBase, ownsRequestedDiffType);
+@@ -600,6 +612,7 @@ export function createVcsApi(providers: readonly VcsProvider[]): VcsApi {
+         hideWhitespace: options.hideWhitespace,
+         captureFileIdentities: provider.id === "git",
+       });
++      if (provider.id === "hg" && result.error) throw new Error(result.error);
+       const resultContext = result.gitContext ?? gitContext;
+       const effectiveContext = fallback
+         ? {
+diff --git a/tests/helpers/hg-scratch-config.ts b/tests/helpers/hg-scratch-config.ts
+new file mode 100644
+index 0000000000..d13ed67a8a
+--- /dev/null
++++ b/tests/helpers/hg-scratch-config.ts
+@@ -0,0 +1,20 @@
++import { spawnSync } from "node:child_process";
++
++export const hgScratchEnv = {
++  ...process.env,
++  HGRCPATH: process.platform === "win32" ? "NUL" : "/dev/null",
++  HGPLAIN: "1",
++  HGUSER: "Canary <canary@example.invalid>",
++  HGMERGE: "internal:fail",
++};
++delete hgScratchEnv.HGPLAINEXCEPT;
++
++export function hasHg(): boolean {
++  return spawnSync("hg", ["--version"], { env: hgScratchEnv, stdio: "ignore" }).status === 0;
++}
++
++export function scratchHg(cwd: string, args: string[], expected = 0): string {
++  const result = spawnSync("hg", args, { cwd, env: hgScratchEnv, encoding: "utf8" });
++  if (result.status !== expected) throw new Error(`hg ${args.join(" ")}: ${result.stderr || result.error}`);
++  return result.stdout.trim();
++}
