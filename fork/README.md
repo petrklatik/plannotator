@@ -2,7 +2,7 @@
 
 `fork-ci` is the default branch for Actions. `main` mirrors upstream and is not a candidate branch. The Candidate workflow cherry-picks independent topics onto a released upstream tag. It uploads an archive containing `package/` and `package/fork-manifest.json`; it never publishes to npm or pushes source.
 
-- `official` (default, including scheduled runs): A+B+D+C+H+G; use with official OMP.
+- `official` (default, including scheduled runs): B+D+C+H+G; use with official OMP. The Bun terminal fix (A) ships in v0.29.28 and is no longer applied as a topic.
 - `external-plan` (manual): the same topics plus F. Use with the OMP fork at the manifest's `ompCommit`. This workflow builds the Plannotator package, not an OMP binary.
 
 Each topic line is `branch base-sha upstream-pr-url-or--`. Update the base when rebasing a topic. An existing upstream PR head must not be changed without separate authorization; use a distinct fork branch. A merged topic stays in the candidate until the release tag contains its merge commit. Remove released rows before retiring their branches.
@@ -13,7 +13,7 @@ Download the artifact from Actions, unpack the inner archive and inspect the man
 
 ## Run the pinned OMP for `external-plan`
 
-Upstream OMP API (topic E): [can1357/oh-my-pi#22187](https://github.com/can1357/oh-my-pi/pull/22187). This reference does not change the `ompCommit` pin or publish topic F.
+Upstream OMP API (topic E): [can1357/oh-my-pi#22187](https://github.com/can1357/oh-my-pi/pull/22187). The external-plan manifest pins an approved head from the OMP fork. Topic F is not submitted upstream.
 
 With Bun 1.4.4 and the native toolchain for your platform, build in a separate checkout; do not replace the installed `omp`:
 
