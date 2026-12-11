@@ -43,6 +43,7 @@
     "current-pi-session.ts",
     "pi-session-bridge.ts",
     "plannotator-browser.ts",
+    "omp-plan-review.ts",
     "plannotator-browser-runtime.ts",
     "plannotator-events.ts",
     "session-events.ts",

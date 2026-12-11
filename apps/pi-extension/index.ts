@@ -36,6 +36,7 @@ import { loadConfig, resolveAgentTool, resolveAutoReload, resolveUseJina } from 
 import { samePlanText } from "./generated/storage.ts";
 import { setupAutoReload } from "./auto-reload.ts";
 import { detectPiHost, setPiHost } from "./pi-host.ts";
+import { registerOmpPlanReview } from "./omp-plan-review.ts";
 import { warnRuntimeTlsOnce } from "./runtime-tls.ts";
 import { importFresh, isPlannotatorUpdatedError, launchFailureText } from "./package-version.ts";
 import { readImprovementHook } from "./generated/improvement-hooks.ts";
@@ -475,6 +476,13 @@ export default function plannotator(pi: ExtensionAPI, deps: PlannotatorExtension
 	 */
 	const openReviews = getProcessPiReviewRegistry();
 	let phase: Phase = "idle";
+	if (piHost === "oh-my-pi") {
+		registerOmpPlanReview(pi, {
+			isIdlePhase: () => phase === "idle",
+			hasBrowserHtml: planBrowserHtmlAvailable,
+			startBrowser: startPlanReview,
+		});
+	}
 	void registerPlannotatorEventListeners(pi, {
 		handlePlanMode: async (mode, ctx) => {
 			if (mode === "status") return { phase };
