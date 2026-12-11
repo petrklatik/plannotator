@@ -108,6 +108,7 @@ import {
 	PLANNOTATOR_TOOL_INPUT_SCHEMA,
 	PLANNOTATOR_TOOL_NAME,
 	parsePlannotatorToolInput,
+	preparePlannotatorToolPatchFile,
 	plannotatorBundleSubject,
 	plannotatorDecisionHeading,
 	plannotatorDecisionSubject,
@@ -1789,6 +1790,13 @@ export default function plannotator(pi: ExtensionAPI, deps: PlannotatorExtension
 		const parsed = parsePlannotatorToolInput(params);
 		if (!parsed.ok) throw new Error(parsed.error);
 		const call = parsed.input;
+		if (call.options?.patchFile) {
+			const error = await preparePlannotatorToolPatchFile(call, path => {
+				const file = resolve(ctx.cwd, path);
+				return statSync(file, { throwIfNoEntry: false })?.isFile() ? file : null;
+			});
+			if (error) throw new Error(error);
+		}
 		const owner = ownerOf(ctx);
 		switch (call.action) {
 			case "list":
