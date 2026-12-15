@@ -137,6 +137,7 @@ type CodeReviewOptions = {
 	includeReviewDirectory?: boolean;
 	defaultBranch?: string;
 	diffType?: DiffType;
+	hgPaths?: readonly string[];
 	prUrl?: string;
 	vcsType?: VcsSelection;
 	useLocal?: boolean;
@@ -560,9 +561,12 @@ async function createCodeReviewBrowserSession(
 
 	const urlArg = options.prUrl;
 	const isPRMode = urlArg?.startsWith("http://") || urlArg?.startsWith("https://");
+	if (options.hgPaths && (isPRMode || options.patchFile !== undefined || options.defaultBranch !== undefined)) {
+		throw new Error("--hg-path is for local Mercurial reviews only.");
+	}
 	const openStateFromFlags =
 		options.openStateFromFlags === true &&
-		(options.defaultBranch !== undefined || options.diffType !== undefined);
+		(options.defaultBranch !== undefined || options.diffType !== undefined || options.hgPaths !== undefined);
 
 	let rawPatch: string;
 	let staticPatchSha256: string | undefined;
@@ -825,6 +829,7 @@ async function createCodeReviewBrowserSession(
 					| "gitbutler"
 					| "jj"
 					| "p4"
+					| "hg"
 					| undefined;
 				let baseResolves: boolean | undefined;
 				if (requestedBase !== undefined && providerId === "git") {
@@ -838,7 +843,7 @@ async function createCodeReviewBrowserSession(
 					baseResolves = probe.exitCode === 0;
 				}
 				const openState = resolveReviewOpenState({
-					parsed: { base: requestedBase, diffType: requestedDiffType },
+					parsed: { base: requestedBase, diffType: requestedDiffType, hgPaths: options.hgPaths },
 					isPRMode: false,
 					isWorkspace: false,
 					providerId,
@@ -851,7 +856,7 @@ async function createCodeReviewBrowserSession(
 				requestedDiffType = openState.requestedDiffType;
 			} else {
 				const openState = resolveReviewOpenState({
-					parsed: { base: requestedBase, diffType: requestedDiffType },
+					parsed: { base: requestedBase, diffType: requestedDiffType, hgPaths: options.hgPaths },
 					isPRMode: false,
 					isWorkspace: true,
 					resolvedDefaultDiffType: resolveDefaultDiffType(config),
@@ -865,6 +870,7 @@ async function createCodeReviewBrowserSession(
 				vcsType: options.vcsType,
 				requestedDiffType,
 				requestedBase,
+				hgPaths: options.hgPaths,
 				configuredDiffType: resolveDefaultDiffTypeFor(config, managedVcs?.id),
 				hideWhitespace: initialHideWhitespace,
 			});

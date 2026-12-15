@@ -18,10 +18,11 @@ import {
 
 describe('the plain contract does not opt into tailscale', () => {
   // Pi and OpenCode send this definition on every request.
+  // The composed definition includes static patch reviews from D and scoped Hg reviews from G.
   test('the plain tool name, description and schema match the frozen contract', () => {
     const definition = JSON.stringify({ d: PLANNOTATOR_TOOL_DESCRIPTION, s: PLANNOTATOR_TOOL_INPUT_SCHEMA, name: PLANNOTATOR_TOOL_NAME })
     const sha = new Bun.CryptoHasher('sha256').update(definition).digest('hex')
-    expect(sha).toBe('76d9c9970eb1fed8a928358eb0217cd2fd74ad593286e5870e290768d8be2e10')
+    expect(sha).toBe('380c65e56a3be28e5c935bac6e5e2d761c7c764e26bb62fdfcf91d5732ac4287')
   })
 
   test('without the option, tailscale is an unknown field and `--tailscale` runs as written', () => {

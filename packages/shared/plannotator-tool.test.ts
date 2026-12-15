@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
+import { parseReviewArgs } from './review-args'
 import {
+  plannotatorCommandToToolInput,
   isOlderCliBundleRefusal,
   normalizePlannotatorSessionId,
   plannotatorBundleSubject,
@@ -68,6 +70,26 @@ describe('plannotator tool: arguments', () => {
     }
   })
 
+  test('passes literal Hg scope and historical comparison to the review command', () => {
+    const hg = { paths: ['src', ' notes/review file.md ', '"literal"'], diffType: 'hg-range:first..last' }
+    expect(parseReviewArgs(args({ action: 'review', options: { hg } }))).toMatchObject({
+      hgPaths: hg.paths, diffType: hg.diffType, errors: [],
+    })
+    const flags = `--hg-path src --hg-path " notes/review file.md " --hg-path '"literal"' --diff-type hg-range:first..last`
+    expect(parseReviewArgs(flags)).toMatchObject({
+      hgPaths: hg.paths, diffType: hg.diffType, errors: [],
+    })
+    expect(plannotatorCommandToToolInput(`plannotator review ${flags}`)).toEqual({ action: 'review', options: { hg } })
+    expect(plannotatorCommandToToolInput(`plannotator review ${flags} --diff-type hg-uncommitted`)).toBeNull()
+    expect(plannotatorCommandToToolInput('plannotator review --diff-type uncommitted')).toBeNull()
+    expect(args({ action: 'review', options: { hg: { paths: [], diffType: '' } } })).toEqual([])
+    expect(error({ action: 'review', options: { hg: { paths: [], diffType: 'hg-uncommitted' } } })).toContain('options.hg.paths')
+    expect(error({ action: 'review', target: 'https://github.com/o/r/pull/7', options: { hg } })).toContain('options.hg')
+    expect(error({ action: 'review', options: { base: 'main', hg } })).toContain('options.hg')
+    expect(error({ action: 'review', options: { patchFile: 'review.diff', hg } })).toContain('options.patchFile')
+    expect(parseReviewArgs(['--patch-file', 'review.diff', '--hg-path', 'src']).errors).not.toEqual([])
+  })
+
   // #1907: a review's gate is the host's (deliver a bare Approve as a
   // message); passing --gate on would make a CLI older than `review --gate`
   // refuse the launch.
@@ -113,7 +135,7 @@ describe('plannotator tool: strict validation', () => {
   test('the schema names exactly the fields the validator accepts', () => {
     expect(Object.keys(PLANNOTATOR_TOOL_INPUT_SCHEMA.properties).sort()).toEqual(['action', 'gate', 'options', 'session', 'target'])
     expect([...PLANNOTATOR_TOOL_INPUT_SCHEMA.properties.action.enum].sort()).toEqual(['annotate', 'close', 'last', 'list', 'review'])
-    expect(Object.keys(PLANNOTATOR_TOOL_INPUT_SCHEMA.properties.options.properties).sort()).toEqual(['base', 'guide', 'markdown', 'patchFile'])
+    expect(Object.keys(PLANNOTATOR_TOOL_INPUT_SCHEMA.properties.options.properties).sort()).toEqual(['base', 'guide', 'hg', 'markdown', 'patchFile'])
   })
 })
 
