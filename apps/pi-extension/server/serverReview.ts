@@ -289,7 +289,7 @@ import {
 	resolveAvailableDiffType,
 	reviewRuntime,
 	materializeVcsSnapshot,
-	runVcsDiff,
+	runVcsDiff as runProviderDiff,
 	stageFile,
 	unstageFile,
 	vcsOwnsDiffType,
@@ -494,6 +494,10 @@ export async function startReviewServer(options: {
 	const isWorkspaceMode = !!workspace;
 	const hasLocalAccess = !!options.gitContext;
 	const sessionVcsType = options.gitContext?.vcsType;
+	const hgScope = options.gitContext?.hgScope;
+	const runVcsDiff: typeof runProviderDiff = hgScope
+		? (mode, base, cwd, diffOptions) => runProviderDiff(mode, base, cwd, { ...diffOptions, hgScope })
+		: runProviderDiff;
 	let clientGitContext = options.gitContext;
 	const liveRoute = createReviewLiveRoute({
 		...(options.liveReviewDataDir ? { dataDir: options.liveReviewDataDir } : {}),
@@ -1881,7 +1885,7 @@ export async function startReviewServer(options: {
 	// Image preview capability advert (#1598), beside approvalNotesSupported on
 	// every diff payload. Off where nothing can be read: a static patch has
 	// no repository, and P4 drops binary files from its patch entirely.
-	const imagePreviewSupported = !isStaticPatchMode;
+	const imagePreviewSupported = !isStaticPatchMode && sessionVcsType !== "hg";
 	const lfsImagePreviewSupported = imagePreviewSupported && (isPRMode || !!workspace || !sessionVcsType || sessionVcsType === "git");
 	const runImageRead = createConcurrencyLimiter(REVIEW_IMAGE_READ_CONCURRENCY);
 	const readLocalLfsImage = createLocalLfsImageReader(reviewRuntime);
@@ -1890,11 +1894,12 @@ export async function startReviewServer(options: {
 	// patch). Its images (/api/review-markdown-image) follow imagePreviewSupported.
 	const markdownPreviewSupported = !isStaticPatchMode;
 	// All files capability advert (mirrors packages/server/review.ts).
-	const repoFilesSupported = !isStaticPatchMode && sessionVcsType !== "p4";
+	const repoFilesSupported = !isStaticPatchMode && sessionVcsType !== "p4" && sessionVcsType !== "hg";
 	// --- All files: the repository at the diff's new side (mirrors review.ts) ---
 	const repoFilesUnavailable = (): RepoFilesUnavailable | null => {
 		if (isStaticPatchMode) return { reason: "static-patch", message: "A patch file has no repository to list." };
 		if (sessionVcsType === "p4") return { reason: "unsupported", message: "All files is not available for Perforce reviews." };
+		if (sessionVcsType === "hg") return { reason: "unsupported", message: "All files is not available for Mercurial reviews." };
 		if (!isPRMode && !workspace && !hasLocalAccess) {
 			return { reason: "unsupported", message: "This review has no repository to list." };
 		}
@@ -3079,6 +3084,10 @@ export async function startReviewServer(options: {
 					json(res, { superseded: true });
 					return;
 				}
+				if (hgScope && result.error) {
+					json(res, { error: result.error }, 409);
+					return;
+				}
 				// Stage every field locally. No shared review state is written until
 				// the final epoch guard, so a newer invalid request cannot strand a
 				// patch/fingerprint beside the prior GitButler context revision.
@@ -3094,7 +3103,7 @@ export async function startReviewServer(options: {
 				let updatedContextRevision = resultContext
 					? getGitButlerContextRevision(resultContext) ?? ""
 					: undefined;
-				if (!updatedContext && options.gitContext && !isSameCwdCommitSwitch(previousDiffType as string, newType as string)) {
+				if (!hgScope && !updatedContext && options.gitContext && !isSameCwdCommitSwitch(previousDiffType as string, newType as string)) {
 					try {
 						const effectiveCwd = resolveVcsCwd(newType as DiffType, options.gitContext.cwd);
 						updatedContext = await getVcsContext(effectiveCwd, sessionVcsType);
