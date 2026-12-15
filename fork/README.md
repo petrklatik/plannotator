@@ -1,33 +1,13 @@
-# Fork candidates
+# Qualified Plannotator releases
 
-`fork-ci` is the default branch for Actions. `main` mirrors upstream and is not a candidate branch. The Candidate workflow cherry-picks independent topics onto a released upstream tag. It uploads an archive containing `package/` and `package/fork-manifest.json`; it never publishes to npm or pushes source.
+`fork-ci` runs Candidate on schedule or by manual dispatch. `downstream/stable` is the rolling integration source; the latest published `qualified/<version>` release is the install authority. Use the plugin archive and Linux x64 CLI from that same release, verifying both SHA-256 values in `manifest.json`. Do not update either component from upstream independently. Official OMP and OpenCode keep their existing launchers and update settings.
 
-- `official` (default, including scheduled runs): B+D+C+H+G; use with official OMP. The Bun terminal fix (A) ships in v0.29.28 and is no longer applied as a topic.
-- `external-plan` (manual): the same topics plus F. Use with the OMP fork at the manifest's `ompCommit`. This workflow builds the Plannotator package, not an OMP binary.
+Candidate pins a stable upstream release, merges it into the last qualified source, and runs its full standard test lanes plus the packaged host checks. Only the publish job can move the fork's release refs. A conflict or test failure leaves the published pair unchanged. Run Candidate manually if the cron does not fire. Installing a staged pair or rolling back requires an offline maintenance window; do not activate while OMP, OpenCode or the standalone CLI is in use.
 
-Each topic line is `branch base-sha upstream-pr-url-or--`. Update the base when rebasing a topic. An existing upstream PR head must not be changed without separate authorization; use a distinct fork branch. A merged topic stays in the candidate until the release tag contains its merge commit. Remove released rows before retiring their branches.
+## Resolve an integration conflict
 
-Dispatch with a released `upstream_ref` (or leave it empty for latest). An unexpired artifact is reused only for the same workflow file SHA-256, variant, release commit, OMP commit (if any), and ordered source commits actually applied. `conflict_probe` uses a temporary fork branch named `candidate/ci-conflict-test`: use one commit above upstream main that modifies a file absent from the selected release. The job must fail with `needs upstream changes not in <tag>`; remove that temporary branch after validation.
+Use the two SHAs in the failure, merge the pinned upstream commit into the last qualified source on a temporary fork-only branch, and review the resolution. Push that branch, then dispatch Candidate with the same `upstream_ref` and the full reviewed `integration_ref`. Both ancestors must be present. Candidate does not push to upstream PR heads or post comments. After B [#4718](https://github.com/backnotprop/plannotator/pull/4718), D [#4719](https://github.com/backnotprop/plannotator/pull/4719), C [#4722](https://github.com/backnotprop/plannotator/pull/4722), H [#4720](https://github.com/backnotprop/plannotator/pull/4720), or G [#4725](https://github.com/backnotprop/plannotator/pull/4725) ships upstream, inspect the net diff and remove only redundant downstream behavior using the same reviewed path.
 
-Download the artifact from Actions, unpack the inner archive and inspect the manifest. Link `package/` into an isolated OMP profile first. To return that profile to the official package, uninstall the link and install the pinned official version. Nothing here authorizes live migration.
+## Recover interrupted publication
 
-## Run the pinned OMP for `external-plan`
-
-Upstream OMP API (topic E): [can1357/oh-my-pi#22187](https://github.com/can1357/oh-my-pi/pull/22187). The external-plan manifest pins an approved head from the OMP fork. Topic F is not submitted upstream.
-
-With Bun 1.4.4 and the native toolchain for your platform, build in a separate checkout; do not replace the installed `omp`:
-
-```bash
-omp_commit=$(jq -er .ompCommit /absolute/path/to/package/fork-manifest.json)
-git clone https://github.com/petrklatik/oh-my-pi.git omp-external-plan
-cd omp-external-plan
-git switch --detach "$omp_commit"
-bun install --ignore-scripts --frozen-lockfile
-bun run gen:prompts
-bun run gen:export-viewer
-bun run gen:relay-extension
-bun run build:native
-bun packages/coding-agent/src/cli.ts --version
-```
-
-Launch that CLI with `--offline --no-extensions --extension /absolute/path/to/package/index.ts` from a scratch project and set `PLANNOTATOR_OMP_PLAN_REVIEW=1` to enable F. Use an isolated `PI_CODING_AGENT_DIR` and `PLANNOTATOR_DATA_DIR`.
+Dispatch a fresh Candidate run. It recovers a qualified draft before selecting upstream, even if `downstream/stable` has not advanced. The publisher loads the recorded run and artifact, checks the original source handoff and uploaded bytes, and finishes only that release. A missing artifact or mismatched ref stops recovery; do not move a tag or overwrite a mismatched asset. For the bootstrap release, repeat the original `fork/publish.sh` invocation with the same locally verified artifacts and source. The draft-first protocol also works with GitHub's native immutable releases; no separate signing system is needed.
