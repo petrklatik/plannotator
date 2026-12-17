@@ -1899,6 +1899,8 @@ export default function plannotator(pi: ExtensionAPI, deps: PlannotatorExtension
 		// "Edit the file, then open it" in one assistant message must open the
 		// edited file: sequential makes Pi run the batch in order (#1622).
 		executionMode: "sequential",
+		// OMP mounts discoverable tools under Bash; mandatory review needs a top-level call.
+		...(piHost === "oh-my-pi" && reviewWaitEnabled ? { loadMode: "essential" as const } : {}),
 		// Not a literal key: Pi before 0.99 does not declare it (and ignores it).
 		...NOT_ACTIVE_ON_REGISTRATION,
 
