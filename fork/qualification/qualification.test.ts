@@ -43,7 +43,7 @@ const diff = async (url: string) => {
 const decide = (url: string, snapshotId: string, approved: boolean, feedback = '') => post(url, '/api/feedback', { snapshotId, approved, feedback, annotations: [] });
 const sha = (s: string) => new Bun.CryptoHasher('sha256').update(s).digest('hex');
 
-function fixture(name: string, script: (req: ScriptedRequest) => ScriptedTurn, vcs = 'git') {
+function fixture(name: string, script: (req: ScriptedRequest) => ScriptedTurn, vcs = 'git', models = ['scripted']) {
   const root = mkdtempSync(join(scratch, `${name}-`));
   const agent = join(root, 'agent'), repo = join(root, 'repo'), home = join(root, 'home'), sessions = join(root, 'sessions');
   const env = {
@@ -83,7 +83,7 @@ function fixture(name: string, script: (req: ScriptedRequest) => ScriptedTurn, v
       return { text: 'FIXTURE ASSERTION FAILED' };
     }
   });
-  const settings = { baseUrl: model.baseUrl, api: 'openai-completions', apiKey: 'fixture', models: [{ id: 'scripted', name: 'Scripted', reasoning: false, input: ['text'], contextWindow: 200_000, maxTokens: 8192 }] };
+  const settings = { baseUrl: model.baseUrl, api: 'openai-completions', apiKey: 'fixture', models: models.map(id => ({ id, name: 'Scripted', reasoning: false, input: ['text'], contextWindow: 200_000, maxTokens: 8192 })) };
   writeFileSync(join(agent, 'models.yml'), Bun.YAML.stringify({ providers: { scripted: settings } }));
   const children: (() => Promise<void>)[] = [];
   function start(resume?: string, extra: string[] = [], nativeOnly = false) {
@@ -333,27 +333,49 @@ for (const surface of ['plugin', 'cli']) for (const scenario of ['refresh', 'par
   }, 35000);
 }
 
-test('legacy Plan cannot approve without an interactive UI', async () => {
-  const f = fixture('legacy-headless', req => {
-    const last = lastMessage(req);
-    if (last.text.includes('[PLANNOTATOR - PLANNING PHASE]') && JSON.stringify(req.messages).includes('SUBMIT SYNTHETIC PLAN')) {
-      return { toolCall: { name: 'plannotator_submit_plan', arguments: { filePath: 'synthetic-plan.md' } } };
-    }
-    if (last.role === 'tool' && last.text.includes('The plan is NOT approved')) return { text: 'WAITING FOR HUMAN PLAN REVIEW' };
-    throw new Error(`unexpected legacy Plan execution: ${JSON.stringify(last)}`);
-  });
-  try {
-    f.put('synthetic-plan.md', '# Synthetic plan\n\n- [ ] Never write before approval.\n');
-    const host = f.start(undefined, ['--no-ui']);
-    await host.rpc('prompt', { message: '/plannotator-plan-mode' });
-    const from = host.frames.length;
-    await host.rpc('prompt', { message: 'SUBMIT SYNTHETIC PLAN' });
-    expect(await host.tool('plannotator_submit_plan', from)).toContain('The plan is NOT approved');
-    await host.end(from);
-    expect(f.model.requests).toHaveLength(2);
-    expect(f.contents()).toBe('reviewed change\n');
-  } finally { await f.stop(); }
-}, 30000);
+for (const [title, mode, result] of [
+  ['cannot approve without an interactive UI', 'allow', 'The plan is NOT approved'],
+  ['submit is blocked by user policy', 'deny', 'Tool "plannotator_submit_plan" is blocked by user policy.'],
+  ['submit is unavailable outside planning mode', 'idle', 'Tool plannotator_submit_plan not found'],
+] as const) {
+  test(`legacy Plan ${title}`, async () => {
+    const tool = 'plannotator_submit_plan';
+    const f = fixture(`legacy-headless-${mode}`, req => {
+      const last = lastMessage(req);
+      if (JSON.stringify(req.messages).includes('SUBMIT SYNTHETIC PLAN') &&
+          (mode === 'idle' ? last.role === 'user' : last.text.includes('[PLANNOTATOR - PLANNING PHASE]'))) {
+        if (mode === 'allow') expect(req.tools).toContain(tool);
+        if (mode === 'idle') expect(req.tools).not.toContain(tool);
+        return { toolCall: { name: tool, arguments: { filePath: 'synthetic-plan.md' } } };
+      }
+      if (last.role === 'tool' && last.text.includes(result)) return { text: 'WAITING FOR HUMAN PLAN REVIEW' };
+      throw new Error(`unexpected legacy Plan execution: ${JSON.stringify(last)}`);
+    });
+    try {
+      // Only the synthetic RPC child gets this policy; the live deny stays in place.
+      writeFileSync(join(f.env.PI_CODING_AGENT_DIR, 'config.yml'), Bun.YAML.stringify({
+        tools: { approval: { [tool]: mode === 'deny' ? 'deny' : 'allow' } },
+      }));
+      f.put('synthetic-plan.md', '# Synthetic plan\n\n- [ ] Never write before approval.\n');
+      const host = f.start(undefined, ['--no-ui']);
+      if (mode !== 'idle') {
+        await host.rpc('prompt', { message: '/plannotator-plan-mode' });
+        const prompt = await host.waitFor('legacy Plan command completion', () =>
+          host.frames.find(frame => frame.type === 'prompt_result' && frame.id === 'canary-1'));
+        expect(prompt).toMatchObject({ status: 'completed', agentInvoked: false });
+      }
+      const from = host.frames.length;
+      await host.rpc('prompt', { message: 'SUBMIT SYNTHETIC PLAN' });
+      expect(JSON.parse(await host.tool(tool, from))).toMatchObject({
+        isError: mode !== 'allow',
+        result: { content: [{ text: expect.stringContaining(result) }] },
+      });
+      await host.end(from, 'WAITING FOR HUMAN PLAN REVIEW');
+      expect(f.model.requests).toHaveLength(2);
+      expect(f.contents()).toBe('reviewed change\n');
+    } finally { await f.stop(); }
+  }, 30000);
+}
 
 function linkedPty(f: { root: string; repo: string; sessions: string; run: (bin: string, ...args: string[]) => string }, nativeOnly = false) {
   const profile = ['--profile', 'plannotator-canary'];
@@ -379,16 +401,17 @@ function linkedPty(f: { root: string; repo: string; sessions: string; run: (bin:
   writeFileSync(join(profileAgent, 'models.yml'), readFileSync(join(f.root, 'agent/models.yml')));
   const socket = join(f.root, 'tmux.sock');
   const config = join(f.root, 'config.yml'), events = join(f.root, 'pty-events.jsonl'), consolePath = join(f.root, 'pty-output.log');
-  writeFileSync(config, 'composer:\n  predictions: false\nupdate:\n  auto: false\n');
   writeFileSync(events, ''); writeFileSync(consolePath, '');
   const tmux = (...args: string[]) => f.run('tmux', '-S', socket, ...args);
   function start(flags: { bridge?: boolean; autoWake?: boolean; resume?: string } = {}) {
+    writeFileSync(config, 'composer:\n  predictions: false\nupdate:\n  auto: false\n' +
+      (flags.bridge ? 'tools:\n  approval:\n    plannotator_submit_plan: deny\nmodelRoles:\n  plan: scripted/scripted-plan\n  default: scripted/scripted\n' : ''));
     tmux('new-session', '-d', '-x', '140', '-y', '42', '-s', 'qualify', '-c', f.repo,
       'env', 'OMP_SKIP_SETUP=1', `PN_SMOKE_TRACE=${events}`, `PN_SMOKE_AUTOWAKE=${flags.autoWake ? 1 : 0}`,
       omp, ...profile, '--offline', '--approval-mode', 'yolo', '--config', config, '--no-title', '--no-lsp', '--no-rules',
       '--model', 'scripted/scripted', '--session-dir', f.sessions,
       '-e', join(q, 'trace-probe.ts'),
-      ...(flags.bridge ? ['-e', join(q, 'native-plan-plannotator.ts')] : []),
+      ...(flags.bridge ? ['-e', input('PLANNOTATOR_BRIDGE')] : []),
       ...(flags.resume ? ['--resume', flags.resume] : []));
     tmux('pipe-pane', '-t', 'qualify', `cat >> ${consolePath}`);
   }
@@ -455,14 +478,20 @@ test('linked native Plan refines, approves once, then reaches gated Work', async
       case 3: return { toolCall: propose };
       case 4: expect(JSON.stringify(req.messages)).toContain(deny); return { toolCall: { name: 'write', arguments: { path: planPath, content: revised } } };
       case 5: return { toolCall: propose };
-      case 6: expect(JSON.stringify(req.messages)).toContain('Canary Plan B'); return { toolCall: { name: 'bash', arguments: { command: `printf 'approved edit\\n' >> demo.txt` } } };
-      case 7: return { toolCall: review() };
+      case 6: {
+        const context = JSON.stringify(req.messages);
+        expect(context).toContain('Canary Plan B');
+        expect(context).toContain('Draft the canary plan');
+        expect(context).toContain(deny);
+        return { toolCall: { name: 'bash', arguments: { command: `printf 'approved edit\n' >> demo.txt` } } };
+      }
+      case 7: expect(req.tools).toContain('plannotator'); return { toolCall: review() };
       case 8: expect(last.text).toContain('WORK REFINE'); return { toolCall: correction };
-      case 9: return { toolCall: review() };
+      case 9: expect(req.tools).toContain('plannotator'); return { toolCall: review() };
       case 10: expect(last.text).toContain('Approved'); return { text: 'NATIVE PLAN WORK FINISHED' };
       default: throw new Error(`unexpected native plan model call ${phase}: ${JSON.stringify(last)}`);
     }
-  });
+  }, 'git', ['scripted', 'scripted-plan']);
   const pty = linkedPty(f);
   const urls = () => {
     const pid = pty.tmux('display-message', '-p', '-t', 'qualify', '#{pane_pid}').trim();
@@ -519,7 +548,16 @@ test('linked native Plan refines, approves once, then reaches gated Work', async
     expect(f.contents()).toBe('reviewed change\n');
     expect((await post(b.url, '/api/approve', { feedback: '', annotations: [], serverSession: b.page.serverSession, planRevision: b.page.planRevision, planSave: { enabled: false } })).status).toBe(200);
     const work = await pty.observe('first work URL', () => /Waiting for your decision: (http:\/\/(?:localhost|127\.0\.0\.1):\d+)/.exec(pty.eventTrace())?.[1]);
-    expect(pty.eventTrace().split('"choice":"keep"')).toHaveLength(2);
+    const planEvents = pty.eventTrace().trim().split('\n').map(line => JSON.parse(line));
+    const requested = planEvents.filter(event => event.kind === 'plan_review_requested').map(event => event.data);
+    expect(requested).toHaveLength(2);
+    expect(requested[0].reviewId).not.toBe(requested[1].reviewId);
+    expect(requested[0].sessionId).toBe(requested[1].sessionId);
+    expect(planEvents.filter(event => event.kind === 'plan_review_resolved').map(event => event.data)).toEqual(
+      requested.map(({ reviewId, sessionId }, index) => expect.objectContaining({
+        reviewId, sessionId, by: 'extension', choice: index === 0 ? 'refine' : 'keep',
+      })),
+    );
     expect(f.contents()).toBe('reviewed change\napproved edit\n');
     await browserSmoke(work, 'approved edit', 'review');
     expect(f.model.requests).toHaveLength(7);
@@ -534,6 +572,9 @@ test('linked native Plan refines, approves once, then reaches gated Work', async
     expect((await decide(renewal, changed.snapshotId, true)).status).toBe(200);
     await pty.terminal('one Work continuation', 'NATIVE PLAN WORK FINISHED');
     expect(f.model.requests).toHaveLength(10);
+    expect(f.model.requests.map(req => req.model)).toEqual([
+      ...Array(5).fill('scripted-plan'), ...Array(5).fill('scripted'),
+    ]);
   } finally { pty.stop(); await f.stop(); }
 }, 70000);
 

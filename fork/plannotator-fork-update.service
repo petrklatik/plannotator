@@ -1,0 +1,7 @@
+[Unit]
+Description=Stage the latest qualified Plannotator pair
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/plannotator-fork-update stage
+TimeoutStartSec=12min

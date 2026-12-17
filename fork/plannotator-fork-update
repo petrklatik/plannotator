@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+root="$HOME/.local/share/plannotator-fork"
+bin="$HOME/.local/bin"
+omp="$bin/omp"
+repo=petrklatik/plannotator
+name=@plannotator/pi-extension
+version_re='^[0-9]+\.[0-9]+\.[0-9]+\+pk\.[0-9a-f]{12}$'
+assets=(manifest.json pi-extension.tar.gz plannotator-linux-x64)
+die() { printf '%s\n' "$*" >&2; exit 1; }
+digest() { sha256sum "$1" | cut -d' ' -f1; }
+get() { curl --fail --location --silent --show-error --retry 2 --connect-timeout 10 --max-time 180 "$@"; }
+remove_owned_dir() {
+  local dir=$1 parent=$2 name_pattern=$3 resolved
+  local entry=${dir#"$parent"/}
+  [[ $dir == "$parent/$entry" && $entry =~ $name_pattern &&
+     -d $dir && ! -L $dir && -O $dir ]] || die "Refusing to remove unexpected directory: $dir"
+  resolved=$(realpath -e -- "$dir")
+  [[ $resolved == "$dir" ]] || die "Directory escapes cleanup scope: $dir"
+  rm -rf --one-file-system -- "$dir"
+}
+version_at() {
+  local target
+  [[ -L $root/$1 ]] || return 0
+  target=$(readlink "$root/$1")
+  [[ $target == releases/* && ${target#releases/} =~ $version_re ]] || die "Invalid $1 link: $target"
+  printf '%s\n' "${target#releases/}"
+}
+point() {
+  ln -sfnT "releases/$2" "$root/$1.next"
+  mv -Tf "$root/$1.next" "$root/$1"
+}
+write_state() {
+  printf '%s\n' "$2" > "$root/$1.next"
+  mv -Tf "$root/$1.next" "$root/$1"
+}
+check_file() {
+  local expected
+  expected=$(jq -er --arg asset "$2" '.assets[$asset].sha256 | select(test("^[0-9a-f]{64}$"))' "$1/manifest.json")
+  [[ $(digest "$3") == "$expected" ]] || die "Wrong checksum for $2"
+}
+
+plugin_inventory() (
+  cd "$1"
+  export LC_ALL=C
+  find package -type f -print0 | sort -z | xargs -0r sha256sum --zero || exit 1
+  find package -printf '%p\t%y\t%m\t%l\0' | sort -z
+)
+verify_pair() {
+  check_file "$1" plannotator-linux-x64 "$1/plannotator"
+  [[ -f $1/package.inventory ]] && plugin_inventory "$1" | cmp -s - "$1/package.inventory" || die "Plugin files or symlinks differ from the qualified extraction: $1"
+}
+
+prune_releases() {
+  # A pending transaction can still need either of its recorded pairs.
+  [[ ! -e $root/activation.json ]] || return 0
+  local current previous staged dir version
+  current=$(version_at current); previous=$(version_at previous); staged=$(version_at staged)
+  for dir in "$root/releases/"*; do
+    version=${dir##*/}
+    [[ -d $dir && ! -L $dir && $version =~ $version_re ]] || continue
+    [[ $version != "$current" && $version != "$previous" && $version != "$staged" ]] || continue
+    [[ -f $dir/package.inventory && $(jq -er .version "$dir/manifest.json") == "$version" ]] || continue
+    remove_owned_dir "$dir" "$root/releases" "$version_re"
+  done
+}
+
+qualification_digest() {
+  local smoke=$1 bridge=$2 selector=$3
+  { sha256sum -- "$smoke/"{qualification.test,scripted-model,trace-probe}.ts "$bridge" &&
+    printf '%s\n' "$selector"; } | sha256sum | cut -d' ' -f1
+}
+
+compatible() {
+  local dir=$1 host manifest suite stamp traces traces_parent
+  local smoke="$root/smoke" bridge="$HOME/.omp/agent/extensions/native-plan-plannotator.ts"
+  local selector='gated sibling admission and renewal|scoped Hg plugin|legacy Plan (cannot approve|submit is)|linked native Plan|cancellation control'
+  host=$(digest "$omp")
+  manifest=$(digest "$dir/manifest.json")
+  suite=$(qualification_digest "$smoke" "$bridge" "$selector")
+  stamp="$dir/.omp-$host-$manifest-$suite.ok"
+  [[ ! -L $stamp ]] || die "Unexpected qualification stamp symlink: $stamp"
+  [[ ! -f $stamp ]] || return 0
+  traces_parent=$(realpath -e -- "${TMPDIR:-/tmp}")
+  traces=$(mktemp -d "$traces_parent/pn-host.XXXXXX")
+  if ! env -u PLANNOTATOR_SMOKE_CONFIG TMPDIR="$traces" \
+    PLANNOTATOR_PACKAGE="$dir/package" PLANNOTATOR_CLI="$dir/plannotator" PLANNOTATOR_OMP_BIN="$omp" PLANNOTATOR_BRIDGE="$bridge" \
+    PLANNOTATOR_PLAYWRIGHT="$smoke/playwright-core/index.mjs" PLANNOTATOR_CHROME="$(command -v google-chrome)" \
+    "$smoke/bun" test "$smoke/qualification.test.ts" --test-name-pattern "$selector"; then
+    die "Installed OMP did not pass the compatibility smoke; traces: $traces"
+  fi
+  [[ $(digest "$omp") == "$host" && $(digest "$dir/manifest.json") == "$manifest" &&
+     $(qualification_digest "$smoke" "$bridge" "$selector") == "$suite" ]] || die 'Qualification inputs changed; retry staging'
+  remove_owned_dir "$traces" "$traces_parent" '^pn-host\.[[:alnum:]]{6}$'
+  (set -o noclobber; : > "$stamp")
+}
+
+notify_ready() {
+  local current=$1 version=$2 previous_notice=
+  [[ -n $current && $current != "$version" ]] || return 0
+  if [[ -f $root/notified ]]; then previous_notice=$(< "$root/notified"); fi
+  [[ $previous_notice != "$version" ]] || return 0
+  printf 'Plannotator update ready: %s → %s; plannotator-fork-update apply\n' "$current" "$version"
+  if command -v notify-send >/dev/null && timeout 5s notify-send --app-name=Plannotator 'Plannotator update ready' \
+    "$current → $version"$'\nNová verze prošla kvalifikací a je připravena k instalaci.\n\nplannotator-fork-update apply'; then
+    write_state notified "$version"
+  fi
+}
+
+stage() {
+  local release tag version sha published dir active staged latest asset
+  release=$(get "https://api.github.com/repos/$repo/releases/latest")
+  tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' <<< "$release")
+  version=${tag#qualified/}
+  [[ $tag == "qualified/$version" && $version =~ $version_re ]] || die "Latest release is not qualified: $tag"
+  published=$(jq -er '.published_at | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))' <<< "$release")
+  jq -e '([.assets[] | select(.state == "uploaded") | .name] | sort) == ["manifest.json", "pi-extension.tar.gz", "plannotator-linux-x64"] and (.assets | length) == 3' <<< "$release" >/dev/null || die "Incomplete release: $tag"
+  active=$(version_at current)
+  staged=$(version_at staged)
+  latest=${staged:-$active}
+  if [[ -n $latest && $latest != "$version" ]]; then
+    local previous_date previous_upstream incoming_upstream
+    previous_date=$(< "$root/releases/$latest/published-at")
+    previous_upstream=${latest%%+*}; incoming_upstream=${version%%+*}
+    [[ $published > $previous_date && $(printf '%s\n%s\n' "$previous_upstream" "$incoming_upstream" | sort -V | tail -n 1) == "$incoming_upstream" ]] || die "Out-of-order release: $tag"
+  fi
+  dir="$root/releases/$version"
+  sha=$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag" | cut -f1)
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "Missing qualified source tag: $tag"
+  staging=$(mktemp -d "$root/.stage.XXXXXX")
+  local encoded=${tag/\//%2F}; encoded=${encoded/+/%2B}
+  get "https://github.com/$repo/releases/download/$encoded/manifest.json" -o "$staging/manifest.json"
+  jq -e --arg version "$version" --arg sha "$sha" --arg repo "$repo" '
+    .version == $version and .sourceCommit == $sha and .upstreamTag == ("v" + ($version | split("+")[0]))
+    and (.upstreamSha | test("^[0-9a-f]{40}$")) and (.omp.sha256 | test("^[0-9a-f]{64}$"))
+    and (.omp.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+    and (.runUrl | startswith("https://github.com/" + $repo + "/actions/runs/"))
+    and (.assets | keys) == ["pi-extension.tar.gz", "plannotator-linux-x64"]
+  ' "$staging/manifest.json" >/dev/null || die "Invalid manifest for $tag"
+  if [[ -d $dir ]]; then
+    cmp -s "$dir/manifest.json" "$staging/manifest.json" || die "Published manifest changed for $tag"
+    verify_pair "$dir"
+  else
+    for asset in "${assets[@]:1}"; do get "https://github.com/$repo/releases/download/$encoded/$asset" -o "$staging/$asset"; done
+    check_file "$staging" pi-extension.tar.gz "$staging/pi-extension.tar.gz"
+    check_file "$staging" plannotator-linux-x64 "$staging/plannotator-linux-x64"
+    python3 - "$staging" <<'PY'
+import pathlib, posixpath, sys, tarfile
+root = pathlib.Path(sys.argv[1])
+with tarfile.open(root / 'pi-extension.tar.gz', 'r:gz') as archive:
+    def package_only(info, destination):
+        path = pathlib.PurePosixPath(info.name)
+        if not path.parts or path.parts[0] != 'package' or '..' in path.parts:
+            raise tarfile.FilterError(f'unexpected archive path: {info.name}')
+        if info.issym() or info.islnk():
+            base = posixpath.dirname(info.name) if info.issym() else ''
+            target = posixpath.normpath(posixpath.join(base, info.linkname))
+            if target != 'package' and not target.startswith('package/'):
+                raise tarfile.FilterError(f'archive link leaves package/: {info.name}')
+        return tarfile.data_filter(info, str(root))
+    archive.extractall(root, filter=package_only)
+PY
+    mv "$staging/plannotator-linux-x64" "$staging/plannotator"
+    chmod 700 "$staging/plannotator"
+    [[ -s $staging/package/index.ts ]] || die "Missing OMP entry point for $tag"
+    jq -e --arg name "$name" --arg version "$version" '.name == $name and .version == $version' "$staging/package/package.json" >/dev/null
+    [[ $(PLANNOTATOR_UPDATE_CHECK=0 "$staging/plannotator" --version) == "plannotator $version" ]] || die 'Standalone version differs from manifest'
+    printf '%s\n' "$published" > "$staging/published-at"
+    plugin_inventory "$staging" > "$staging/package.inventory"
+    compatible "$staging"
+    verify_pair "$staging"
+    rm -f -- "$staging/pi-extension.tar.gz"
+    mv -T "$staging" "$dir"
+    staging=
+  fi
+  compatible "$dir"
+  if [[ $staged != "$version" ]]; then point staged "$version"; fi
+  prune_releases
+  notify_ready "$active" "$version"
+}
+
+verify_active() {
+  local version=$1 dir="$root/releases/$1"
+  [[ $(readlink -f "$bin/plannotator") == "$dir/plannotator" ]] &&
+    [[ $(readlink -f "$HOME/.omp/plugins/node_modules/$name") == "$dir/package" ]] &&
+    [[ $(PLANNOTATOR_UPDATE_CHECK=0 "$bin/plannotator" --version) == "plannotator $version" ]] &&
+    "$omp" plugin list --json | jq -e --arg name "$name" --arg version "$version" '
+      [.npm[] | select(.name==$name and .version==$version and .enabled)] | length==1
+    ' >/dev/null &&
+    "$omp" plugin doctor --json | jq -e --arg check "plugin:$name" 'any(.[]; .name==$check and .status=="ok")' >/dev/null
+}
+
+activate() {
+  local mode=$1 active target from tx="$root/activation.json" pkg_link
+  [[ -t 0 ]] || die 'Apply and rollback require an offline maintenance terminal'
+  if pgrep -u "$(id -u)" -x 'omp|opencode|plannotator|plannotator-lin' >/dev/null; then
+    die 'Close OMP, OpenCode and Plannotator first; no component was changed'
+  fi
+  pkg_link="$HOME/.omp/plugins/node_modules/$name"
+  [[ $(readlink "$pkg_link") == "$root/current/package" && $(readlink "$bin/plannotator") == "$root/current/plannotator" ]] || die 'Both consumers must use the installed current pair link'
+  active=$(version_at current)
+  [[ -n $active ]] || die 'No active pair; complete the initial cutover first'
+  if [[ -f $tx ]]; then
+    from=$(jq -er .from "$tx"); target=$(jq -er .to "$tx")
+    [[ $from =~ $version_re && $target =~ $version_re && ( $active == "$from" || $active == "$target" ) ]] || die 'Interrupted activation record disagrees with current pair'
+    printf 'Finishing interrupted activation of %s\n' "$target"
+  else
+    from=$active
+    target=$(version_at "$([[ $mode == apply ]] && echo staged || echo previous)")
+    [[ -n $target ]] || die "No pair is available for $mode"
+    [[ $target != "$active" ]] || { printf 'Already active: %s\n' "$active"; return; }
+  fi
+  verify_pair "$root/releases/$target"
+  compatible "$root/releases/$target"
+  if pgrep -u "$(id -u)" -x 'omp|opencode|plannotator|plannotator-lin' >/dev/null; then die 'A consumer started; no activation attempted'; fi
+  if [[ ! -f $tx ]]; then
+    write_state activation.json "$(jq -cn --arg from "$from" --arg to "$target" '{from:$from,to:$to}')"
+  fi
+  if [[ $active != "$target" ]]; then point current "$target"; fi
+  if ! verify_active "$target"; then
+    point current "$from"
+    verify_pair "$root/releases/$from"
+    verify_active "$from" || die 'Original pointer restored; old pair verification also failed'
+    rm -f -- "$tx"
+    die "Activation failed; restored $from"
+  fi
+  point previous "$from"
+  rm -f -- "$tx"
+  prune_releases
+  printf 'Plannotator active: %s\n' "$target"
+}
+
+case ${1:-} in stage|apply|rollback) ;; *) die 'Usage: plannotator-fork-update {stage|apply|rollback}' ;; esac
+mkdir -p "$root/releases"
+cd "$root"
+exec 9> "$root/update.lock"
+flock 9
+staging=
+trap 'if [[ -n $staging ]]; then remove_owned_dir "$staging" "$root" "^\.stage\.[[:alnum:]]{6}$"; fi' EXIT
+if [[ $1 == stage ]]; then stage; else activate "$1"; fi

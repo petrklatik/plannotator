@@ -9,6 +9,7 @@
  */
 
 export interface ScriptedRequest {
+  model?: string;
   /** The tool names offered with the request. */
   tools: string[];
   /** The tool definitions as sent. */
@@ -61,6 +62,7 @@ export function startScriptedModel(script: (request: ScriptedRequest) => Scripte
       if (!url.pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 });
       const raw = await req.text();
       const body = JSON.parse(raw) as {
+        model?: string;
         tools?: { function?: { name?: string; description?: string; parameters?: unknown } }[];
         messages?: ScriptedRequest["messages"];
       };
@@ -72,6 +74,7 @@ export function startScriptedModel(script: (request: ScriptedRequest) => Scripte
       const toolJson: Record<string, string> = Object.fromEntries((body.tools ?? []).map((tool) => [tool.function?.name ?? "", JSON.stringify(tool)]));
       const toolBytes = Object.fromEntries(Object.entries(toolJson).map(([name, text]) => [name, Buffer.byteLength(text)]));
       const request: ScriptedRequest = {
+        model: body.model,
         tools: toolDefinitions.map((tool) => tool.name),
         toolDefinitions,
         messages: body.messages ?? [],

@@ -6,6 +6,7 @@ out=$root/qualified
 version=$(jq -er .version handoff/source.json)
 mkdir -p "$out/handoff" "$RUNNER_TEMP/qualification"
 cp handoff/source.{bundle,json} "$out/handoff/"
+bash fork/qualification/restore.test.sh
 
 cd candidate
 bun install --frozen-lockfile
@@ -33,8 +34,8 @@ sha256sum "$out/pi-extension.tar.gz" "$cli" > "$checksums"
 # Qualification reads the actual published archive, not the pre-pack directory.
 mkdir "$builddir/unpacked"
 tar -xzf "$out/pi-extension.tar.gz" -C "$builddir/unpacked"
-omp_version=19.6.1
-omp_sha=ce184ced5af38482d20be7ae5dabe8080ef175e30c1befe7cd6667887bd255a3
+omp_version=19.7.1
+omp_sha=1089af270361ddbd299e1a0720dc5c428cf237529cc991af968eb3c83f930f1d
 omp="$builddir/omp"
 curl --fail --location --silent --show-error --retry 3 "https://github.com/can1357/oh-my-pi/releases/download/v$omp_version/omp-linux-x64" -o "$omp"
 printf '%s  %s\n' "$omp_sha" "$omp" | sha256sum -c -
@@ -44,17 +45,24 @@ chmod u+x "$omp"
 
 cd "$root"
 export PLANNOTATOR_PACKAGE="$builddir/unpacked/package" PLANNOTATOR_CLI="$cli" PLANNOTATOR_OMP_BIN="$omp"
+export PLANNOTATOR_BRIDGE="$root/fork/qualification/native-plan-plannotator.ts"
 export PLANNOTATOR_PLAYWRIGHT="$root/candidate/node_modules/@playwright/test/index.mjs"
 export PLANNOTATOR_CHROME=$(command -v google-chrome)
 command -v hg tmux >/dev/null
 junit="$RUNNER_TEMP/qualification.xml"
 bun test ./fork/qualification/qualification.test.ts --reporter=junit --reporter-outfile="$junit"
-# Preserve the coverage floor of the imported fixture (23 cases, no skips).
 python3 - "$junit" <<'PY'
 import sys
 from xml.etree import ElementTree
 cases = ElementTree.parse(sys.argv[1]).findall('.//testcase')
-if len(cases) < 23 or any(c.find('skipped') is not None for c in cases):
+required = {
+    'legacy Plan cannot approve without an interactive UI',
+    'legacy Plan submit is blocked by user policy',
+    'legacy Plan submit is unavailable outside planning mode',
+    'linked native Plan refines, approves once, then reaches gated Work',
+}
+if (len(cases) < 25 or not required <= {c.get('name') for c in cases}
+        or any(c.find('skipped') is not None for c in cases)):
     sys.exit('Packaged qualification is incomplete or skipped')
 PY
 sha256sum -c "$checksums"
