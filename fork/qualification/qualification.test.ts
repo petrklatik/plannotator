@@ -163,6 +163,7 @@ for (const order of ['BEFORE', 'AFTER']) test(`gated sibling admission and renew
       default: throw new Error(`unexpected model call ${phase}`);
     }
   });
+  if (order === 'BEFORE') delete (f.env as Partial<typeof f.env>).PLANNOTATOR_AI;
   try {
     const host = f.start();
     await host.rpc('prompt', { message: `OPEN-MANDATORY ${order}` });
@@ -171,6 +172,16 @@ for (const order of ['BEFORE', 'AFTER']) test(`gated sibling admission and renew
     expect(await host.tool('bash', 0)).toContain('mandatory review');
     expect(f.contents()).toBe('reviewed change\n');
     expect(f.model.requests).toHaveLength(1);
+    if (order === 'BEFORE') {
+      const opened = await post(url, '/api/ai/session', {
+        providerId: 'session-bridge', context: { mode: 'code-review', review: { patch: 'fixture' } },
+      });
+      expect(opened.status).toBe(200);
+      const { sessionId } = await opened.json() as { sessionId: string };
+      const asked = await post(url, '/api/ai/query', { sessionId, prompt: 'Can I interrupt this review?', busyPolicy: 'interrupt' });
+      expect(await asked.text()).toContain('"code":"agent_busy"');
+      expect(f.model.requests).toHaveLength(1);
+    }
     const view = await diff(url), renewal = host.frames.length;
     expect((await decide(url, view.snapshotId, false, 'Adjust the example.')).status).toBe(200);
     const corrected = await host.url(renewal), revised = await diff(corrected);
@@ -403,9 +414,10 @@ function linkedPty(f: { root: string; repo: string; sessions: string; run: (bin:
   const config = join(f.root, 'config.yml'), events = join(f.root, 'pty-events.jsonl'), consolePath = join(f.root, 'pty-output.log');
   writeFileSync(events, ''); writeFileSync(consolePath, '');
   const tmux = (...args: string[]) => f.run('tmux', '-S', socket, ...args);
-  function start(flags: { bridge?: boolean; autoWake?: boolean; resume?: string } = {}) {
+  function start(flags: { bridge?: boolean; advisor?: boolean; autoWake?: boolean; resume?: string } = {}) {
     writeFileSync(config, 'composer:\n  predictions: false\nupdate:\n  auto: false\n' +
-      (flags.bridge ? 'tools:\n  approval:\n    plannotator_submit_plan: deny\nmodelRoles:\n  plan: scripted/scripted-plan\n  default: scripted/scripted\n' : ''));
+      (flags.bridge ? 'tools:\n  approval:\n    plannotator_submit_plan: deny\nmodelRoles:\n  plan: scripted/scripted-plan\n  default: scripted/scripted\n' : '') +
+      (flags.advisor ? '  advisor: scripted/scripted-advisor\nadvisor:\n  enabled: true\n  reviewMode: agent-end\n  continueSeverity: concern\n  syncBacklog: strict\n' : ''));
     tmux('new-session', '-d', '-x', '140', '-y', '42', '-s', 'qualify', '-c', f.repo,
       'env', 'OMP_SKIP_SETUP=1', `PN_SMOKE_TRACE=${events}`, `PN_SMOKE_AUTOWAKE=${flags.autoWake ? 1 : 0}`,
       omp, ...profile, '--offline', '--approval-mode', 'yolo', '--config', config, '--no-title', '--no-lsp', '--no-rules',
@@ -455,6 +467,7 @@ test('linked TUI Escape cancels the real review without approval', async () => {
     expect(f.model.requests).toHaveLength(1);
     pty.tmux('send-keys', '-t', 'qualify', 'Escape');
     await pty.observe('cancelled tool event', () => pty.eventTrace().split('\n').find(line => line.includes('"kind":"tool_execution_end"') && line.includes('Review closed without a decision')));
+    await pty.terminal('visible cancellation', 'Review closed without a decision');
     expect(f.model.requests).toHaveLength(1);
     expect(pty.eventTrace()).not.toContain('Reviewed snapshot:');
     pty.send('EXPLICIT TAKEOVER');
@@ -469,6 +482,9 @@ test('linked native Plan refines, approves once, then reaches gated Work', async
   const revised = '# Canary Plan B\n\n- [ ] Edit the approved demonstration file.\n';
   const propose = { name: 'bash', arguments: { command: 'propose canary' } };
   const deny = 'CANARY REFINE: specify approved contents.';
+  const refinement = 'WORK REFINE: correct the marker';
+  const note = 'WORK ANNOTATION: document the sample';
+  const withPreamble = (last: string) => `${Array.from({ length: 18 }, (_, i) => `Check example ${i + 1}.`).join('\n')}\n${last}`;
   let phase = 0;
   const f = fixture('pty-plan', req => {
     const last = lastMessage(req);
@@ -486,9 +502,26 @@ test('linked native Plan refines, approves once, then reaches gated Work', async
         return { toolCall: { name: 'bash', arguments: { command: `printf 'approved edit\n' >> demo.txt` } } };
       }
       case 7: expect(req.tools).toContain('plannotator'); return { toolCall: review() };
-      case 8: expect(last.text).toContain('WORK REFINE'); return { toolCall: correction };
+      case 8:
+        expect(last.role).toBe('tool');
+        expect(last.text).toContain(refinement);
+        expect(JSON.stringify(req.messages).split(refinement)).toHaveLength(2);
+        return { toolCall: correction };
       case 9: expect(req.tools).toContain('plannotator'); return { toolCall: review() };
-      case 10: expect(last.text).toContain('Approved'); return { text: 'NATIVE PLAN WORK FINISHED' };
+      case 10:
+        expect(last.role).toBe('tool');
+        expect(last.text).toContain('Approved with notes · 1 comment');
+        expect(last.text).toContain(note);
+        expect(JSON.stringify(req.messages).split(note)).toHaveLength(2);
+        return { text: 'NATIVE PLAN WORK FINISHED' };
+      case 11:
+        expect(last.text).toContain('RECHECK WITHOUT NOTES');
+        return { toolCall: review() };
+      case 12:
+        expect(last.role).toBe('tool');
+        expect(last.text).toContain('— Approved.');
+        expect(JSON.stringify(req.messages).split('— Approved.')).toHaveLength(2);
+        return { text: 'BARE APPROVAL CONSUMED' };
       default: throw new Error(`unexpected native plan model call ${phase}: ${JSON.stringify(last)}`);
     }
   }, 'git', ['scripted', 'scripted-plan']);
@@ -521,14 +554,27 @@ test('linked native Plan refines, approves once, then reaches gated Work', async
     }
     throw new Error(`${label}: no browser served ${marker} at ${f.root}`);
   };
-  async function browserSmoke(url: string, marker: string, name: string) {
+  async function browserSmoke(url: string, marker: string, name: string, annotation?: string) {
     const { chromium } = await import(input('PLANNOTATOR_PLAYWRIGHT'));
     const browser = await chromium.launch({ executablePath: input('PLANNOTATOR_CHROME'), headless: true, env: { ...f.env, TMPDIR: scratch }, timeout: 10000 });
     try {
       const page = await browser.newPage();
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 10000 });
       await page.getByText(marker, { exact: false }).first().waitFor({ state: 'visible', timeout: 10000 });
-      await page.getByRole('button', { name: /approve/i }).first().waitFor({ state: 'visible', timeout: 10000 });
+      if (annotation === undefined) {
+        await page.getByRole('button', { name: /approve/i }).first().waitFor({ state: 'visible', timeout: 10000 });
+      } else {
+        await page.getByRole('button', { name: 'Open comments, AI and agents' }).click();
+        await page.getByRole('button', { name: '+ Global comment' }).click();
+        await page.getByPlaceholder('Add a global comment...').fill(annotation);
+        await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+        await page.getByRole('button', { name: 'More decisions' }).click();
+        const [response] = await Promise.all([
+          page.waitForResponse(item => new URL(item.url()).pathname === '/api/feedback' && item.request().method() === 'POST', { timeout: 8000 }),
+          page.getByRole('menuitem', { name: /^Approve with notes/ }).click({ timeout: 8000 }),
+        ]);
+        expect(response.status()).toBe(200);
+      }
       await page.screenshot({ path: join(f.root, `${name}.png`) });
       await page.close();
     } finally { await browser.close(); }
@@ -561,7 +607,8 @@ test('linked native Plan refines, approves once, then reaches gated Work', async
     expect(f.contents()).toBe('reviewed change\napproved edit\n');
     await browserSmoke(work, 'approved edit', 'review');
     expect(f.model.requests).toHaveLength(7);
-    expect((await decide(work, (await diff(work)).snapshotId, false, 'WORK REFINE: correct the marker')).status).toBe(200);
+    expect((await decide(work, (await diff(work)).snapshotId, false, withPreamble(refinement))).status).toBe(200);
+    await pty.terminal('visible change request feedback', refinement);
     const renewal = await pty.observe('renewed work URL', () => {
       const urls = [...pty.eventTrace().matchAll(/Waiting for your decision: (http:\/\/(?:localhost|127\.0\.0\.1):\d+)/g)];
       return urls.find(m => m[1] !== work)?.[1];
@@ -569,14 +616,68 @@ test('linked native Plan refines, approves once, then reaches gated Work', async
     const changed = await diff(renewal);
     expect(changed.rawPatch).toContain('+revised change');
     expect(f.model.requests).toHaveLength(9);
-    expect((await decide(renewal, changed.snapshotId, true)).status).toBe(200);
+    await browserSmoke(renewal, 'revised change', 'annotated-review', withPreamble(note));
+    await pty.terminal('visible approval annotation', note);
+    await pty.terminal('visible approval outcome', 'Approved with notes · 1 comment');
     await pty.terminal('one Work continuation', 'NATIVE PLAN WORK FINISHED');
     expect(f.model.requests).toHaveLength(10);
+    const from = pty.eventTrace().length;
+    pty.send('RECHECK WITHOUT NOTES');
+    const bare = await pty.observe('bare review URL', () => /Waiting for your decision: (http:\/\/(?:localhost|127\.0\.0\.1):\d+)/.exec(pty.eventTrace().slice(from))?.[1]);
+    expect((await decide(bare, (await diff(bare)).snapshotId, true)).status).toBe(200);
+    await pty.terminal('visible bare approval', '— Approved.');
+    await pty.terminal('one bare approval continuation', 'BARE APPROVAL CONSUMED');
+    expect(f.model.requests).toHaveLength(12);
     expect(f.model.requests.map(req => req.model)).toEqual([
-      ...Array(5).fill('scripted-plan'), ...Array(5).fill('scripted'),
+      ...Array(5).fill('scripted-plan'), ...Array(7).fill('scripted'),
     ]);
   } finally { pty.stop(); await f.stop(); }
 }, 70000);
+
+test('native Plan strict catch-up completes Advisor refinement before a queued proposal', async () => {
+  const planPath = 'local://advisor-canary-plan.md';
+  const original = '# Advisor canary\n\n- [ ] Review the first draft.\n';
+  const revised = '# Advisor canary revised\n\n- [ ] Address the Advisor concern.\n';
+  const note = 'ADVISOR-CANARY: revise the draft before showing it.';
+  const release = Promise.withResolvers<void>();
+  let adviceRequests = 0;
+  let refining = false;
+  const f = fixture('advisor-catchup', req => {
+    const last = lastMessage(req);
+    if (req.model === 'scripted-advisor') {
+      if (++adviceRequests === 1) return { toolCall: { name: 'advise', arguments: { note, severity: 'concern' } }, hold: release.promise };
+      return { text: '' };
+    }
+    if (last.text.includes('DRAFT WITHOUT PROPOSING')) return { toolCall: { name: 'write', arguments: { path: planPath, content: original } } };
+    if (refining && last.role === 'tool' && last.text.includes(planPath)) {
+      return { toolCall: { name: 'bash', arguments: { command: 'propose advisor-canary' } } };
+    }
+    if (JSON.stringify(req.messages).includes(note)) {
+      refining = true;
+      return { toolCall: { name: 'write', arguments: { path: planPath, content: revised } } };
+    }
+    return { text: 'DRAFT READY FOR ADVISOR' };
+  }, 'git', ['scripted', 'scripted-plan', 'scripted-advisor']);
+  const pty = linkedPty(f);
+  try {
+    pty.start({ bridge: true, advisor: true });
+    await pty.terminal('model ready', 'Scripted');
+    pty.send('/plan');
+    pty.send('DRAFT WITHOUT PROPOSING');
+    await pty.terminal('held Advisor boundary', 'Waiting for advisor review');
+    pty.send('QUEUE THE PROPOSAL');
+    await pty.terminal('proposal queued behind Advisor', 'Steering · 1');
+    expect(pty.eventTrace()).not.toContain('"kind":"plan_review_requested"');
+    release.resolve();
+    const opened = await pty.observe('native review after Advisor refinement', () => pty.eventTrace().split('\n').find(line => line.includes('"kind":"plan_review_requested"')));
+    expect(JSON.parse(opened).data.planContent).toBe(revised);
+    expect(f.contents()).toBe('reviewed change\n');
+    pty.tmux('send-keys', '-t', 'qualify', 'Escape');
+    const closed = await pty.observe('native review cancelled', () => pty.eventTrace().split('\n').find(line => line.includes('"kind":"plan_review_resolved"')));
+    expect(JSON.parse(closed).data.choice).toBeUndefined();
+    expect(f.contents()).toBe('reviewed change\n');
+  } finally { release.resolve(); pty.stop(); await f.stop(); }
+}, 35000);
 
 test('interrupted wait holds autonomous wake until explicit takeover', async () => {
   let phase = 0;

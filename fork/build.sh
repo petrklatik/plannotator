@@ -26,6 +26,9 @@ tar -xzf "$RUNNER_TEMP/extension.tgz" -C "$builddir"
 cd "$builddir/package"
 for file in package.json release.json; do [[ $(jq -er .version "$file") == "$version" ]]; done
 bun install --production --ignore-scripts
+install -d qualification
+install -m 600 "$root/fork/qualification/"{qualification.test.ts,scripted-model.ts,trace-probe.ts,native-plan-plannotator.ts,required-scenarios.tsv,check-junit.py} qualification/
+install -m 700 "$root/fork/plannotator-fork-update" qualification/
 cd ..
 tar -czf "$out/pi-extension.tar.gz" package
 checksums="$RUNNER_TEMP/qualification.sha256"
@@ -45,26 +48,14 @@ chmod u+x "$omp"
 
 cd "$root"
 export PLANNOTATOR_PACKAGE="$builddir/unpacked/package" PLANNOTATOR_CLI="$cli" PLANNOTATOR_OMP_BIN="$omp"
-export PLANNOTATOR_BRIDGE="$root/fork/qualification/native-plan-plannotator.ts"
+qualification="$PLANNOTATOR_PACKAGE/qualification"
+export PLANNOTATOR_BRIDGE="$qualification/native-plan-plannotator.ts"
 export PLANNOTATOR_PLAYWRIGHT="$root/candidate/node_modules/@playwright/test/index.mjs"
 export PLANNOTATOR_CHROME=$(command -v google-chrome)
 command -v hg tmux >/dev/null
 junit="$RUNNER_TEMP/qualification.xml"
-bun test ./fork/qualification/qualification.test.ts --reporter=junit --reporter-outfile="$junit"
-python3 - "$junit" <<'PY'
-import sys
-from xml.etree import ElementTree
-cases = ElementTree.parse(sys.argv[1]).findall('.//testcase')
-required = {
-    'legacy Plan cannot approve without an interactive UI',
-    'legacy Plan submit is blocked by user policy',
-    'legacy Plan submit is unavailable outside planning mode',
-    'linked native Plan refines, approves once, then reaches gated Work',
-}
-if (len(cases) < 25 or not required <= {c.get('name') for c in cases}
-        or any(c.find('skipped') is not None for c in cases)):
-    sys.exit('Packaged qualification is incomplete or skipped')
-PY
+bun test "$qualification/qualification.test.ts" --reporter=junit --reporter-outfile="$junit"
+python3 "$qualification/check-junit.py" packaged "$qualification/required-scenarios.tsv" "$junit"
 sha256sum -c "$checksums"
 read -r plugin_sha _ < "$checksums"
 cli_sha=$(awk 'NR == 2 { print $1 }' "$checksums")

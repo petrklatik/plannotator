@@ -1,0 +1,26 @@
+host	gated sibling admission and renewal: BEFORE
+host	gated sibling admission and renewal: AFTER
+packaged	request changes → inherited fork → resume → approve
+packaged	static review receipt verifies bytes
+host	scoped Hg plugin: refresh
+host	scoped Hg plugin: parent
+host	scoped Hg plugin: range
+host	scoped Hg plugin: untracked
+packaged	scoped Hg cli: refresh
+packaged	scoped Hg cli: parent
+packaged	scoped Hg cli: range
+packaged	scoped Hg cli: untracked
+host	legacy Plan cannot approve without an interactive UI
+host	legacy Plan submit is blocked by user policy
+host	legacy Plan submit is unavailable outside planning mode
+packaged	linked TUI Escape cancels the real review without approval
+host	linked native Plan refines, approves once, then reaches gated Work
+packaged	native Plan strict catch-up completes Advisor refinement before a queued proposal
+packaged	interrupted wait holds autonomous wake until explicit takeover
+host	cancellation control RPC: native-abort
+host	cancellation control RPC: native-restore
+host	cancellation control RPC: native-deliver
+host	cancellation control RPC: plugin-exit
+host	cancellation control TUI: native-escape
+host	cancellation control TUI: plugin-escape
+host	cancellation control TUI: plugin-exit

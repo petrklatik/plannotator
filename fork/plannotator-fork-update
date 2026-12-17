@@ -9,6 +9,7 @@ repo=petrklatik/plannotator
 name=@plannotator/pi-extension
 version_re='^[0-9]+\.[0-9]+\.[0-9]+\+pk\.[0-9a-f]{12}$'
 assets=(manifest.json pi-extension.tar.gz plannotator-linux-x64)
+suite_files=(qualification.test.ts scripted-model.ts trace-probe.ts native-plan-plannotator.ts required-scenarios.tsv check-junit.py)
 die() { printf '%s\n' "$*" >&2; exit 1; }
 digest() { sha256sum "$1" | cut -d' ' -f1; }
 get() { curl --fail --location --silent --show-error --retry 2 --connect-timeout 10 --max-time 180 "$@"; }
@@ -67,19 +68,22 @@ prune_releases() {
   done
 }
 
-qualification_digest() {
-  local smoke=$1 bridge=$2 selector=$3
-  { sha256sum -- "$smoke/"{qualification.test,scripted-model,trace-probe}.ts "$bridge" &&
-    printf '%s\n' "$selector"; } | sha256sum | cut -d' ' -f1
-}
+qualification_digest() (
+  cd "$1"
+  { sha256sum -- "${suite_files[@]}" &&
+    printf '%s\n' "$2"; } | sha256sum | cut -d' ' -f1
+)
 
 compatible() {
-  local dir=$1 host manifest suite stamp traces traces_parent
-  local smoke="$root/smoke" bridge="$HOME/.omp/agent/extensions/native-plan-plannotator.ts"
-  local selector='gated sibling admission and renewal|scoped Hg plugin|legacy Plan (cannot approve|submit is)|linked native Plan|cancellation control'
+  local dir=$1 host manifest suite stamp traces traces_parent selector
+  local smoke="$root/smoke" inputs="$1/package/qualification" bridge="$HOME/.omp/agent/extensions/native-plan-plannotator.ts"
+  # The initial qualified pair predates the bundled updater and suite.
+  if [[ ! -d $inputs ]]; then inputs="$dir/qualification"; fi
+  cmp -s "$inputs/native-plan-plannotator.ts" "$bridge" || die 'The pair was not qualified with the intended Plan bridge'
+  selector=$(python3 "$inputs/check-junit.py" selector "$inputs/required-scenarios.tsv")
   host=$(digest "$omp")
   manifest=$(digest "$dir/manifest.json")
-  suite=$(qualification_digest "$smoke" "$bridge" "$selector")
+  suite=$(qualification_digest "$inputs" "$selector")
   stamp="$dir/.omp-$host-$manifest-$suite.ok"
   [[ ! -L $stamp ]] || die "Unexpected qualification stamp symlink: $stamp"
   [[ ! -f $stamp ]] || return 0
@@ -88,11 +92,14 @@ compatible() {
   if ! env -u PLANNOTATOR_SMOKE_CONFIG TMPDIR="$traces" \
     PLANNOTATOR_PACKAGE="$dir/package" PLANNOTATOR_CLI="$dir/plannotator" PLANNOTATOR_OMP_BIN="$omp" PLANNOTATOR_BRIDGE="$bridge" \
     PLANNOTATOR_PLAYWRIGHT="$smoke/playwright-core/index.mjs" PLANNOTATOR_CHROME="$(command -v google-chrome)" \
-    "$smoke/bun" test "$smoke/qualification.test.ts" --test-name-pattern "$selector"; then
+    "$smoke/bun" test "$inputs/qualification.test.ts" --test-name-pattern "$selector" \
+      --reporter=junit --reporter-outfile="$traces/qualification.xml" ||
+     ! python3 "$inputs/check-junit.py" host "$inputs/required-scenarios.tsv" "$traces/qualification.xml"; then
     die "Installed OMP did not pass the compatibility smoke; traces: $traces"
   fi
   [[ $(digest "$omp") == "$host" && $(digest "$dir/manifest.json") == "$manifest" &&
-     $(qualification_digest "$smoke" "$bridge" "$selector") == "$suite" ]] || die 'Qualification inputs changed; retry staging'
+     $(qualification_digest "$inputs" "$selector") == "$suite" ]] &&
+    cmp -s "$inputs/native-plan-plannotator.ts" "$bridge" || die 'Qualification inputs changed; retry staging'
   remove_owned_dir "$traces" "$traces_parent" '^pn-host\.[[:alnum:]]{6}$'
   (set -o noclobber; : > "$stamp")
 }
@@ -169,6 +176,7 @@ PY
     [[ $(PLANNOTATOR_UPDATE_CHECK=0 "$staging/plannotator" --version) == "plannotator $version" ]] || die 'Standalone version differs from manifest'
     printf '%s\n' "$published" > "$staging/published-at"
     plugin_inventory "$staging" > "$staging/package.inventory"
+    [[ -d $staging/package/qualification ]] || die "Missing bundled qualification for $tag"
     compatible "$staging"
     verify_pair "$staging"
     rm -f -- "$staging/pi-extension.tar.gz"
@@ -193,7 +201,7 @@ verify_active() {
 }
 
 activate() {
-  local mode=$1 active target from tx="$root/activation.json" pkg_link
+  local mode=$1 active target from tx="$root/activation.json" pkg_link pending previous undo_apply=false
   [[ -t 0 ]] || die 'Apply and rollback require an offline maintenance terminal'
   if pgrep -u "$(id -u)" -x 'omp|opencode|plannotator|plannotator-lin' >/dev/null; then
     die 'Close OMP, OpenCode and Plannotator first; no component was changed'
@@ -204,8 +212,22 @@ activate() {
   [[ -n $active ]] || die 'No active pair; complete the initial cutover first'
   if [[ -f $tx ]]; then
     from=$(jq -er .from "$tx"); target=$(jq -er .to "$tx")
-    [[ $from =~ $version_re && $target =~ $version_re && ( $active == "$from" || $active == "$target" ) ]] || die 'Interrupted activation record disagrees with current pair'
-    printf 'Finishing interrupted activation of %s\n' "$target"
+    pending=$(jq -er '.mode // "apply" | select(. == "apply" or . == "rollback")' "$tx")
+    [[ $from =~ $version_re && $target =~ $version_re && $from != "$target" && ( $active == "$from" || $active == "$target" ) ]] || die 'Interrupted activation record disagrees with current pair'
+    if [[ $mode == rollback && $pending == apply ]]; then
+      undo_apply=true
+      target=$from
+      previous=$(jq -er '.previous // ""' "$tx")
+      [[ -z $previous || ( $previous =~ $version_re && $previous != "$from" ) ]] || die 'Invalid previous pair in interrupted activation record'
+      # Older journals did not record previous. Keep it unless the apply already advanced it.
+      if ! jq -e 'has("previous")' "$tx" >/dev/null; then
+        previous=$(version_at previous)
+        if [[ $previous == "$from" ]]; then previous=; fi
+      fi
+    else
+      [[ $mode == "$pending" ]] || die "An interrupted $pending must be resolved first"
+      printf 'Finishing interrupted %s of %s\n' "$pending" "$target"
+    fi
   else
     from=$active
     target=$(version_at "$([[ $mode == apply ]] && echo staged || echo previous)")
@@ -216,9 +238,18 @@ activate() {
   compatible "$root/releases/$target"
   if pgrep -u "$(id -u)" -x 'omp|opencode|plannotator|plannotator-lin' >/dev/null; then die 'A consumer started; no activation attempted'; fi
   if [[ ! -f $tx ]]; then
-    write_state activation.json "$(jq -cn --arg from "$from" --arg to "$target" '{from:$from,to:$to}')"
+    previous=$(version_at previous)
+    write_state activation.json "$(jq -cn --arg mode "$mode" --arg from "$from" --arg to "$target" --arg previous "$previous" '{mode:$mode,from:$from,to:$to,previous:$previous}')"
   fi
   if [[ $active != "$target" ]]; then point current "$target"; fi
+  if $undo_apply; then
+    verify_active "$target" || die 'Restored pointer; previous pair verification failed, retry rollback'
+    if [[ -n $previous ]]; then point previous "$previous"; else rm -f -- "$root/previous"; fi
+    rm -f -- "$tx"
+    prune_releases
+    printf 'Interrupted apply rolled back: %s\n' "$target"
+    return
+  fi
   if ! verify_active "$target"; then
     point current "$from"
     verify_pair "$root/releases/$from"
