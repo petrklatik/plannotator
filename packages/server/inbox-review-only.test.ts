@@ -36,14 +36,20 @@ import { createAgentNotes, RETRY_MAX_MS } from "./inbox-review-only-notes";
 let fake: FakeAgents;
 let dataDir: string;
 let e: AgentEnvironment;
+let previousDataDir: string | undefined;
 
 beforeEach(() => {
   fake = createFakeAgents("plannotator-review-only-");
   dataDir = join(fake.root, "data");
   mkdirSync(dataDir, { recursive: true });
   e = createAgentEnvironmentFor({ platform: "linux", homeDir: fake.home, env: fake.env });
+  // Note writes also read config.json, so use this test's scratch data directory.
+  previousDataDir = process.env.PLANNOTATOR_DATA_DIR;
+  process.env.PLANNOTATOR_DATA_DIR = dataDir;
 });
 afterEach(() => {
+  if (previousDataDir === undefined) delete process.env.PLANNOTATOR_DATA_DIR;
+  else process.env.PLANNOTATOR_DATA_DIR = previousDataDir;
   // Writable again, so the scratch folder can go.
   for (const path of written) if (existsSync(path)) chmodSync(path, 0o644);
   written.length = 0;
