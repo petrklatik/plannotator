@@ -1197,8 +1197,10 @@ export default function plannotator(pi: ExtensionAPI, deps: PlannotatorExtension
 			const reviewTarget = resolveReviewTarget(reviewArgs, ctx.cwd);
 			const ignoredNotice = formatIgnoredReviewWords(reviewTarget);
 			if (ignoredNotice) ctx.ui.notify(`Plannotator: ${ignoredNotice}`, "info");
+			const bridge = sessionBridgeFor(ctx, origin);
 			const session = browser = await startCodeReview(ctx, {
-				sessionBridge: sessionBridgeFor(ctx, origin),
+				// Interrupting the host turn would also cancel its waiting review.
+				sessionBridge: options?.wait && bridge ? { ...bridge, interrupt: undefined, interruptible: false } : bridge,
 				cwd: reviewTarget.directory,
 				includeReviewDirectory: !!reviewTarget.directory,
 				prUrl: reviewArgs.prUrl,
@@ -1900,7 +1902,13 @@ export default function plannotator(pi: ExtensionAPI, deps: PlannotatorExtension
 		// edited file: sequential makes Pi run the batch in order (#1622).
 		executionMode: "sequential",
 		// OMP mounts discoverable tools under Bash; mandatory review needs a top-level call.
-		...(piHost === "oh-my-pi" && reviewWaitEnabled ? { loadMode: "essential" as const } : {}),
+		...(piHost === "oh-my-pi" && reviewWaitEnabled ? {
+			loadMode: "essential" as const,
+			// OMP accepts strings as native text nodes; Pi's types describe only its legacy component.
+			// Draw the same tool result, without the generic card's collapsed preview.
+			renderResult: (result: { content: Array<{ type: string; text?: string }> }) =>
+				result.content.find(part => part.type === "text")?.text as never,
+		} : {}),
 		// Not a literal key: Pi before 0.99 does not declare it (and ignores it).
 		...NOT_ACTIVE_ON_REGISTRATION,
 

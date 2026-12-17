@@ -36,7 +36,7 @@ import { createRequestHostGuard } from "./request-host-guard.ts";
 import { refuseCrossOriginWrite } from "./request-origin-guard.ts";
 import { createReviewDraftSession, localGitDraftTargetKey, localReviewDraftKeys, prDraftTargetKey, type ReviewDraftKeys } from "../generated/review-draft.ts";
 import { agentSwitchConfigToSave, agentToolSaveFailed, cookieHostConfigWrite, loadConfig, saveConfig, saveFirstRunSeen, detectGitUser, getServerConfig, parseDisplayOptionsConfig, parsePackageChangesConfig, parseReviewAnalysisConfig, resolveAIEnabled, resolvePackageLookup, resolveSharingEnabled, resolveClaudeSandbox, resolveCursorSandbox, resolveFeedbackHistory, resolveGuideHistory, resolveGuideShareUrl, resolveGitRemoteCheck, resolveReviewProgress } from "../generated/config.ts";
-import { createReviewApproval, DECISION_IN_PROGRESS, SNAPSHOT_STALE, type ReviewSnapshot } from "../generated/review-approval.ts";
+import { createReviewApproval, DECISION_IN_PROGRESS, SNAPSHOT_STALE, SNAPSHOT_UNVERIFIED, type ReviewSnapshot } from "../generated/review-approval.ts";
 import { currentPiHost } from "../pi-host.ts";
 import { appendFeedbackRecord, countChangedFiles, deriveFeedbackProject, type FeedbackDecision, type FeedbackReviewTarget } from "../generated/feedback-archive.ts";
 import { isFaviconStyle, type FaviconStyle } from "../generated/favicon.ts";
@@ -4402,6 +4402,7 @@ export async function startReviewServer(options: {
 					}, snapshot => { delivered = settle(snapshot) !== false; });
 					if (!delivered) return;
 					if (failure === "stale") { json(res, SNAPSHOT_STALE, 409); return; }
+					if (failure === "unverified") { json(res, SNAPSHOT_UNVERIFIED, 409); return; }
 					if (failure === "in-progress") { json(res, DECISION_IN_PROGRESS, 409); return; }
 					if (failure === "decided") { reviewAlreadyDecided(res); return; }
 					if (recipient.refusal) { json(res, recipient.refusal.body, recipient.refusal.status); return; }

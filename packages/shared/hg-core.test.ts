@@ -10,7 +10,7 @@ import { prepareLocalReviewDiff as preparePiReview } from "../../apps/pi-extensi
 import { startReviewServer as startBunReviewServer } from "../server/review";
 import { startReviewServer as startPiReviewServer } from "../../apps/pi-extension/server";
 import { parseReviewArgs } from "./review-args";
-import type { DiffType } from "./review-core";
+import { MAX_REVIEW_FILE_CONTENT_BYTES, type DiffType } from "./review-core";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -265,6 +265,19 @@ describe.skipIf(!hasHg())("Mercurial provider", () => {
     expect(replacement[0]?.patch).toContain("-base version\n+physical replacement");
     await applyToBase(root, p2, review.patch);
   }, 10_000);
+
+  test("refuses an oversized untracked file without refusing an unrelated scope", async () => {
+    const { hg, put, commit, diff, root } = fixture();
+    put("small.txt", "base\n");
+    hg(["add", "small.txt"]);
+    commit("base");
+    put("small.txt", "edit\n");
+    put("large.bin", Buffer.alloc(MAX_REVIEW_FILE_CONTENT_BYTES + 1));
+    expect(await diff()).toMatchObject({ patch: "", error: 'Untracked Mercurial file "large.bin" exceeds the review size limit.' });
+    const scoped = await prepareLocalReviewDiff({ ...opts(root), hgPaths: ["small.txt"] });
+    expect(scoped.rawPatch).toContain("+edit");
+    expect(scoped.rawPatch).not.toContain("large.bin");
+  });
 
   test("refuses an unresolved working-copy conflict even when viewing p2", async () => {
     const { hg, put, commit, diff } = fixture();

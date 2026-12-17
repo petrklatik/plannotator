@@ -135,7 +135,7 @@ import { handleImage, handleStarAsk, handleUsageCount, handleLaunchSwitch, handl
 import { launchSwitchService } from "@plannotator/shared/launch-switch";
 import { contentHash } from "./draft";
 import { createReviewDraftSession, localGitDraftTargetKey, localReviewDraftKeys, prDraftTargetKey, type ReviewDraftKeys } from "@plannotator/shared/review-draft";
-import { createReviewApproval, DECISION_IN_PROGRESS, SNAPSHOT_STALE, type ReviewSnapshot } from "@plannotator/shared/review-approval";
+import { createReviewApproval, DECISION_IN_PROGRESS, SNAPSHOT_STALE, SNAPSHOT_UNVERIFIED, type ReviewSnapshot } from "@plannotator/shared/review-approval";
 import { captureReviewProgress, handleReviewProgress } from "@plannotator/shared/review-progress";
 import { createEditorAnnotationHandler } from "./editor-annotations";
 import { createExternalAnnotationHandler } from "./external-annotations";
@@ -4551,6 +4551,7 @@ export async function startReviewServer(
                 }, snapshot => { deliveryRefusal = settle(snapshot); });
                 if (deliveryRefusal) return deliveryRefusal;
                 if (failure === "stale") return Response.json(SNAPSHOT_STALE, { status: 409 });
+                if (failure === "unverified") return Response.json(SNAPSHOT_UNVERIFIED, { status: 409 });
                 if (failure === "in-progress") return Response.json(DECISION_IN_PROGRESS, { status: 409 });
                 if (failure === "decided") return reviewAlreadyDecided();
                 if (recipient.refusal) return Response.json(recipient.refusal.body, { status: recipient.refusal.status });

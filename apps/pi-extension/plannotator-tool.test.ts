@@ -22,6 +22,7 @@
  *  - a list of files, `reply`, or a session without UI opens anything.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +36,7 @@ import {
 } from "./generated/plannotator-tool.ts";
 import { startCodeReviewBrowserSession, type PlanReviewDecision } from "./plannotator-browser.ts";
 import { getProcessPiReviewRegistry } from "./plannotator-tool-host.ts";
+import { NO_BROWSER } from "../../tests/helpers/no-browser.ts";
 import { HISTORY_HOSTS, historyAnswer, type HistoryHost } from "../../tests/helpers/pi-session-history.ts";
 import { startAnnotateServer } from "./server/serverAnnotate.ts";
 import { startReviewServer } from "./server/serverReview.ts";
@@ -981,20 +983,28 @@ describe("plannotator tool on Pi", () => {
 		expect((await harness.call({ action: "annotate", target: "spec.md" })).terminate).toBe(true);
 	});
 
-	test("review serves the selected patch relative to the invoking cwd and rejects directories", async () => {
-		process.env.PLANNOTATOR_BROWSER = "none";
+	test("review serves the selected UTF-8 patch and rejects malformed bytes and directories", async () => {
+		process.env.PLANNOTATOR_BROWSER = NO_BROWSER;
 		const htmlPath = join(import.meta.dir, "review-editor.html");
 		const needsStub = !existsSync(htmlPath);
 		const harness = createHarness({ deps: { startCodeReview: startCodeReviewBrowserSession } });
-		const patch = "diff --git a/selected.txt b/selected.txt\n--- a/selected.txt\n+++ b/selected.txt\n@@ -1 +1 @@\n-original\n+selected patch contents\n";
+		const patch = "diff --git a/selected.txt b/selected.txt\n--- a/selected.txt\n+++ b/selected.txt\n@@ -1 +1 @@\n-original\n+vybraný obsah\n";
+		const file = `\uFEFF${patch}`;
 		if (needsStub) writeFileSync(htmlPath, MINIMAL_HTML, { flag: "wx" });
 		try {
 			await expect(harness.call({ action: "review", options: { patchFile: "." } })).rejects.toThrow("existing regular file");
-			harness.writeFile("review patch.diff", patch);
-			const result = await harness.call({ action: "review", options: { patchFile: "review patch.diff" } });
-			const response = await fetch(new URL("/api/diff", result.details?.url as string), { signal: AbortSignal.timeout(3_000) });
+			writeFileSync(join(harness.cwd, "malformed.diff"), Buffer.concat([Buffer.from(patch), Buffer.from([0xe2, 0x82])]));
+			await expect(harness.call({ action: "review", options: { patchFile: "malformed.diff" } })).rejects.toThrow("valid UTF-8");
+			harness.writeFile("review patch.diff", file);
+			const result = await harness.call({ action: "review", gate: true, options: { patchFile: "review patch.diff" } });
+			const url = result.details?.url as string;
+			const response = await fetch(new URL("/api/diff", url), { signal: AbortSignal.timeout(3_000) });
 			expect(response.status).toBe(200);
-			expect(await response.json()).toMatchObject({ rawPatch: patch, diffType: "static-patch" });
+			const view = await response.json();
+			expect(view).toMatchObject({ rawPatch: patch, diffType: "static-patch" });
+			expect((await postJson(`${url}/api/feedback`, { approved: true, snapshotId: view.snapshotId })).status).toBe(200);
+			await until(() => harness.sent.length > 0);
+			expect(harness.sent[0]?.text).toContain(`Reviewed snapshot: patch ${createHash("sha256").update(file).digest("hex")} (verified: bytes)`);
 		} finally {
 			try {
 				await harness.call({ action: "close", session: "all" });

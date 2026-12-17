@@ -207,6 +207,7 @@ export function createHgProvider(runtime: ReviewHgRuntime, gitRuntime: ReviewGit
       for (const path of paths) {
         const info = await gitRuntime.getFileInfo(root, path);
         if (!info?.isFile && !info?.isSymbolicLink) throw new Error(`Cannot read untracked Mercurial file ${JSON.stringify(path)}.`);
+        if (info.size > MAX_REVIEW_FILE_CONTENT_BYTES) throw new Error(`Untracked Mercurial file ${JSON.stringify(path)} exceeds the review size limit.`);
       }
       const { diff } = await diffUntrackedPaths(gitRuntime, root, paths, options, "strict", true);
       patch += diff;

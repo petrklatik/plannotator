@@ -121,7 +121,7 @@ import { loadConfig, saveConfig, resolveAIEnabled, resolvePlanReview, resolveSes
 import { formatIgnoredReviewWords, parseReviewArgs, resolveReviewTarget, withReviewDirectory, type ParsedReviewArgs } from "@plannotator/shared/review-args";
 import { resolveReviewOpenState, type ReviewOpenState } from "@plannotator/shared/review-open-state";
 import { listBranches, type AvailableBranches } from "@plannotator/shared/review-core";
-import { reviewPatchSha256 } from "@plannotator/shared/review-approval";
+import { decodeStaticReviewPatch, reviewPatchSha256 } from "@plannotator/shared/review-approval";
 import {
   normalizeGoalSetupBundle,
   type GoalSetupStage,
@@ -1128,11 +1128,7 @@ async function readStaticPatch(patchFile: string, cwd: string): Promise<{ rawPat
     const bytes = patchFile === "-"
       ? await Bun.stdin.bytes()
       : await Bun.file(path.resolve(cwd, patchFile)).bytes();
-    const rawPatch = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
-    if (!rawPatch.trim()) {
-      console.error("Static patch review requires non-empty unified-diff content.");
-      process.exit(1);
-    }
+    const rawPatch = decodeStaticReviewPatch(bytes);
     return { rawPatch, gitRef: patchFile === "-" ? "stdin patch" : patchFile, sha256: reviewPatchSha256(bytes) };
   } catch (err) {
     console.error(`Failed to read patch file: ${err instanceof Error ? err.message : String(err)}`);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { startReviewServer as startBun } from "./review";
 import { startReviewServer as startPi } from "../../apps/pi-extension/server/serverReview";
 import { gitRuntime } from "./vcs";
+import { buildLocalWorkspaceReview } from "./review-workspace";
 import { getGitContext, MAX_REVIEW_FILE_CONTENT_BYTES, runGitDiff } from "@plannotator/shared/review-core";
 import { contentHash } from "@plannotator/shared/draft";
 import { captureReviewProgress, loadReviewProgress, reviewFileFingerprints, saveReviewProgress } from "@plannotator/shared/review-progress";
@@ -58,6 +59,31 @@ async function snapshot() {
   if (!value) throw new Error("Missing progress identity");
   return value;
 }
+
+test("refuses approval while a workspace source diff is incomplete", async () => {
+  git("clone", "-q", "--branch", "main", "--", cwd, join(root, "other"));
+  const workspace = await buildLocalWorkspaceReview(root, { configuredDiffType: "since-base" });
+  expect(workspace.rawPatch).toContain("+after");
+  const server = await startBun({ workspace, rawPatch: workspace.rawPatch, gitRef: workspace.gitRef, htmlContent: "<!doctype html><title>Review</title>" });
+  servers.push(server);
+  const { snapshotId } = await (await fetch(`${server.url}/api/diff`)).json();
+  const approve = () => fetch(`${server.url}/api/feedback`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ approved: true, snapshotId }), signal: AbortSignal.timeout(3000),
+  });
+  const repo = join(cwd, ".git");
+  const saved = join(root, "saved-git");
+  renameSync(repo, saved);
+  try {
+    const refused = await approve();
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ reason: "snapshot-unverified" });
+  } finally {
+    renameSync(saved, repo);
+  }
+  expect((await approve()).status).toBe(200);
+  expect(await server.waitForDecision()).toMatchObject({ approved: true });
+});
 
 for (const [name, start] of [["Bun", startBun], ["Pi", startPi]] as const) {
   describe(`${name} durable review progress`, () => {

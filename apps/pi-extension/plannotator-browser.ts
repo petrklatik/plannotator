@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createWorktreePool, type WorktreePool } from "./generated/worktree-pool.ts";
-import { reviewPatchSha256, type ReviewSnapshot } from "./generated/review-approval.ts";
+import { decodeStaticReviewPatch, reviewPatchSha256, type ReviewSnapshot } from "./generated/review-approval.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	prepareLocalReviewDiff,
@@ -788,7 +788,7 @@ async function createCodeReviewBrowserSession(
 	} else if (options.patchFile !== undefined) {
 		// --- Static Patch Mode ---
 		// Caller-supplied unified diff, reviewed without any repository: the
-		// server serves rawPatch as-is, workspace undefined, gitContext undefined,
+		// server serves the decoded patch, workspace undefined, gitContext undefined,
 		// diffType "static-patch" — identical to the direct CLI's --patch-file
 		// path. No refresh: there is no live tree to recompute against; the
 		// initial patch is the session's whole content.
@@ -801,11 +801,8 @@ async function createCodeReviewBrowserSession(
 			);
 		}
 		const patchBytes = readFileSync(resolve(options.cwd ?? ctx.cwd, options.patchFile));
+		rawPatch = decodeStaticReviewPatch(patchBytes);
 		staticPatchSha256 = reviewPatchSha256(patchBytes);
-		rawPatch = patchBytes.toString("utf8");
-		if (!rawPatch.trim()) {
-			throw new Error("Static patch review requires non-empty unified-diff content.");
-		}
 		gitRef = options.patchFile;
 		diffType = "static-patch";
 	} else {

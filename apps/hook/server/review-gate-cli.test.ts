@@ -24,7 +24,7 @@ const PATCH = [
   "+++ b/app.ts",
   "@@ -1 +1 @@",
   "-export const a = 1;",
-  "+export const a = 2;",
+  "+export const a = 'příliš';",
   "",
 ].join("\n");
 const APPROVAL_PROMPT = "Continue with the gated CLI test change.";
@@ -48,16 +48,16 @@ async function waitFor<T>(read: () => T | null | undefined, ms = 20_000): Promis
   }
 }
 
-function start(flags: string[]) {
+function start(flags: string[], input: string | Buffer = `\uFEFF${PATCH}`, stdin = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "plannotator-review-gate-")));
   roots.push(root);
-  writeFileSync(join(root, "change.patch"), PATCH);
+  if (!stdin) writeFileSync(join(root, "change.patch"), input);
   const dataDir = join(root, "data");
   const launch = join(dataDir, "claude-code-mod", "session-1", "launch-1");
   mkdirSync(launch, { recursive: true });
   writeFileSync(join(dataDir, "config.json"), JSON.stringify({ prompts: { review: { approved: APPROVAL_PROMPT } } }));
   const files = { ready: join(launch, "ready"), result: join(launch, "result.json") };
-  const proc = Bun.spawn([process.execPath, "run", entry, "review", ...flags, "--patch-file", "change.patch"], {
+  const proc = Bun.spawn([process.execPath, "run", entry, "review", ...flags, "--patch-file", stdin ? "-" : "change.patch"], {
     cwd: root,
     env: {
       ...process.env,
@@ -73,6 +73,7 @@ function start(flags: string[]) {
       PLANNOTATOR_FEEDBACK_HISTORY: "0",
       PLANNOTATOR_REVIEW_PROGRESS: "0",
     },
+    stdin: stdin ? Buffer.from(input) : undefined,
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -101,7 +102,8 @@ describe("review --gate", () => {
       const base = await run.base();
       const diff = await fetch(`${base}/api/diff`, { signal: AbortSignal.timeout(5_000) });
       expect(diff.status).toBe(200);
-      const { snapshotId } = await diff.json();
+      const { snapshotId, rawPatch } = await diff.json();
+      expect(rawPatch).toBe(PATCH);
       const response = await fetch(`${base}/api/feedback`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -112,7 +114,7 @@ describe("review --gate", () => {
       const { code, stdout, record } = await run.finish();
       expect(code).toBe(0);
       expect(stdout.trim()).toStartWith(`${APPROVAL_PROMPT}\n`);
-      expect(stdout.trim()).toEndWith(`Reviewed snapshot: patch ${createHash("sha256").update(PATCH).digest("hex")} (verified: bytes)`);
+      expect(stdout.trim()).toEndWith(`Reviewed snapshot: patch ${createHash("sha256").update(`\uFEFF${PATCH}`).digest("hex")} (verified: bytes)`);
       expect(record).toMatchObject({ v: 1, surface: "review", decision: "approved", noop: true, message: stdout.trim() });
 
       // The mod only logs it for an ungated launch, and delivers it for a gated one.
@@ -128,4 +130,17 @@ describe("review --gate", () => {
       await run.proc.exited;
     }
   }, 30_000);
+
+  test.each([false, true])("rejects malformed UTF-8 before opening a review (stdin: %s)", async (stdin) => {
+    const run = start(["--gate"], Buffer.concat([Buffer.from(PATCH), Buffer.from([0xff])]), stdin);
+    const deadline = setTimeout(() => run.proc.kill(), 4_000);
+    try {
+      const { code, stderr, record } = await run.finish();
+      expect(code).toBe(1);
+      expect(stderr).toContain("Static patch review requires valid UTF-8");
+      expect(record).toBeNull();
+    } finally {
+      clearTimeout(deadline);
+    }
+  });
 });

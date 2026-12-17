@@ -376,10 +376,10 @@ export class WorkspaceReviewSession implements WorkspaceReviewState {
     return snapshot;
   }
 
-  /** Recompute for approval without replacing the snapshot used by other requests. */
-  async recomputePatch(diffType: WorkspaceDiffType, hideWhitespace: boolean): Promise<string | null> {
+  /** Recompute without replacing the served snapshot. Undefined means a workspace diff is incomplete. */
+  async recomputePatch(diffType: WorkspaceDiffType, hideWhitespace: boolean): Promise<string | undefined> {
     const repos = await this.#buildRepos(diffType, hideWhitespace);
-    if (repos.some((repo) => repo.diffType && repo.error)) return null;
+    if (repos.some((repo) => repo.diffType && repo.error)) return;
     return aggregateRepos(repos).rawPatch;
   }
 
