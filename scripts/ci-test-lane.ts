@@ -38,7 +38,13 @@ export const repoRoot = resolve(import.meta.dir, '..');
  * shard past the lane's time limit whenever a new test file moved it there.
  */
 export const HEAVY_LANES: Readonly<Record<string, readonly string[]>> = {
-  'heavy-mod': ['apps/hook/hooks/mod/inbox.test.ts', 'packages/server/inbox-take-back-released.test.ts', 'packages/server/inbox-live-review-released.test.ts'],
+  'heavy-mod': [
+    'apps/hook/hooks/mod/inbox.test.ts',
+    'packages/server/inbox-take-back-released.test.ts',
+    'packages/server/inbox-live-review-released.test.ts',
+    // About four minutes in hosted CI; its unit shard twice ran out of time.
+    'packages/server/inbox-coordinator-linked.test.ts',
+  ],
   'heavy-agents': ['apps/opencode-plugin/inbox-v2-wake.test.ts', 'apps/pi-extension/inbox.test.ts', 'scripts/install.test.ts', 'packages/server/inbox-launch-boat-scale.test.ts'],
 };
 /**
