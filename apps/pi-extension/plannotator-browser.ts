@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createWorktreePool, type WorktreePool } from "./generated/worktree-pool.ts";
+import { decodeStaticReviewPatch, reviewPatchSha256, type ReviewSnapshot } from "./generated/review-approval.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	prepareLocalReviewDiff,
@@ -136,6 +137,7 @@ type CodeReviewOptions = {
 	includeReviewDirectory?: boolean;
 	defaultBranch?: string;
 	diffType?: DiffType;
+	hgPaths?: readonly string[];
 	prUrl?: string;
 	vcsType?: VcsSelection;
 	useLocal?: boolean;
@@ -165,10 +167,13 @@ type CodeReviewOptions = {
 	guide?: string;
 	/** The caller shows the URL in its own in-turn message (`sessionOpenedMessage`). */
 	announcedInTurn?: boolean;
+	/** Cancels startup before a browser is announced, or stops an open session. */
+	signal?: AbortSignal;
 };
 
 export type CodeReviewDecision = {
 	approved: boolean;
+	snapshot?: ReviewSnapshot;
 	feedback?: string;
 	reviewDirectory?: string;
 	annotations?: unknown[];
@@ -527,10 +532,17 @@ export async function startCodeReviewBrowserSession(
 	ctx: ExtensionContext,
 	options: CodeReviewOptions = {},
 ): Promise<BrowserDecisionSession<CodeReviewDecision>> {
+	let session: BrowserDecisionSession<CodeReviewDecision> | undefined;
 	try {
-		return await createCodeReviewBrowserSession(ctx, options);
+		session = await createCodeReviewBrowserSession(ctx, options);
+		return session;
 	} finally {
-		setCodeReviewProgress(ctx);
+		try {
+			setCodeReviewProgress(ctx);
+		} catch (error) {
+			session?.stop();
+			throw error;
+		}
 	}
 }
 
@@ -538,6 +550,7 @@ async function createCodeReviewBrowserSession(
 	ctx: ExtensionContext,
 	options: CodeReviewOptions,
 ): Promise<BrowserDecisionSession<CodeReviewDecision>> {
+	options.signal?.throwIfAborted();
 	if (!ctx.hasUI) {
 		throw new Error("Plannotator code review browser is unavailable in this session.");
 	}
@@ -548,11 +561,15 @@ async function createCodeReviewBrowserSession(
 
 	const urlArg = options.prUrl;
 	const isPRMode = urlArg?.startsWith("http://") || urlArg?.startsWith("https://");
+	if (options.hgPaths && (isPRMode || options.patchFile !== undefined || options.defaultBranch !== undefined)) {
+		throw new Error("--hg-path is for local Mercurial reviews only.");
+	}
 	const openStateFromFlags =
 		options.openStateFromFlags === true &&
-		(options.defaultBranch !== undefined || options.diffType !== undefined);
+		(options.defaultBranch !== undefined || options.diffType !== undefined || options.hgPaths !== undefined);
 
 	let rawPatch: string;
+	let staticPatchSha256: string | undefined;
 	let gitRef: string;
 	let diffError: string | undefined;
 	let gitCtx: Awaited<ReturnType<typeof prepareLocalReviewDiff>>["gitContext"] | undefined;
@@ -563,6 +580,7 @@ async function createCodeReviewBrowserSession(
 	let initialBase: string | undefined;
 	let initialBaseExplicit = false;
 	let initialFingerprint: string | undefined;
+	let initialHideWhitespace: boolean | undefined;
 	let initialFileIdentities: Record<string, string> | undefined;
 	let worktreeCleanup: (() => void | Promise<void>) | undefined;
 	let worktreePool: WorktreePool | undefined;
@@ -770,7 +788,7 @@ async function createCodeReviewBrowserSession(
 	} else if (options.patchFile !== undefined) {
 		// --- Static Patch Mode ---
 		// Caller-supplied unified diff, reviewed without any repository: the
-		// server serves rawPatch as-is, workspace undefined, gitContext undefined,
+		// server serves the decoded patch, workspace undefined, gitContext undefined,
 		// diffType "static-patch" — identical to the direct CLI's --patch-file
 		// path. No refresh: there is no live tree to recompute against; the
 		// initial patch is the session's whole content.
@@ -782,16 +800,16 @@ async function createCodeReviewBrowserSession(
 				"--patch-file - (stdin) is not available here; pass a file path instead",
 			);
 		}
-		rawPatch = readFileSync(resolve(options.cwd ?? ctx.cwd, options.patchFile), "utf-8");
-		if (!rawPatch.trim()) {
-			throw new Error("Static patch review requires non-empty unified-diff content.");
-		}
+		const patchBytes = readFileSync(resolve(options.cwd ?? ctx.cwd, options.patchFile));
+		rawPatch = decodeStaticReviewPatch(patchBytes);
+		staticPatchSha256 = reviewPatchSha256(patchBytes);
 		gitRef = options.patchFile;
 		diffType = "static-patch";
 	} else {
 		// --- Local Review Mode ---
 		let cwd = options.cwd ?? ctx.cwd;
 		const config = loadConfig();
+		initialHideWhitespace = config.diffOptions?.hideWhitespace ?? false;
 		const managedVcs = await detectManagedVcs(cwd, options.vcsType);
 		if (options.includeReviewDirectory) cwd = await managedVcs?.getRoot?.(cwd) ?? cwd;
 		const forcedVcs = !!options.vcsType && options.vcsType !== "auto";
@@ -808,6 +826,7 @@ async function createCodeReviewBrowserSession(
 					| "gitbutler"
 					| "jj"
 					| "p4"
+					| "hg"
 					| undefined;
 				let baseResolves: boolean | undefined;
 				if (requestedBase !== undefined && providerId === "git") {
@@ -821,7 +840,7 @@ async function createCodeReviewBrowserSession(
 					baseResolves = probe.exitCode === 0;
 				}
 				const openState = resolveReviewOpenState({
-					parsed: { base: requestedBase, diffType: requestedDiffType },
+					parsed: { base: requestedBase, diffType: requestedDiffType, hgPaths: options.hgPaths },
 					isPRMode: false,
 					isWorkspace: false,
 					providerId,
@@ -834,7 +853,7 @@ async function createCodeReviewBrowserSession(
 				requestedDiffType = openState.requestedDiffType;
 			} else {
 				const openState = resolveReviewOpenState({
-					parsed: { base: requestedBase, diffType: requestedDiffType },
+					parsed: { base: requestedBase, diffType: requestedDiffType, hgPaths: options.hgPaths },
 					isPRMode: false,
 					isWorkspace: true,
 					resolvedDefaultDiffType: resolveDefaultDiffType(config),
@@ -848,8 +867,9 @@ async function createCodeReviewBrowserSession(
 				vcsType: options.vcsType,
 				requestedDiffType,
 				requestedBase,
+				hgPaths: options.hgPaths,
 				configuredDiffType: resolveDefaultDiffTypeFor(config, managedVcs?.id),
-				hideWhitespace: config.diffOptions?.hideWhitespace ?? false,
+				hideWhitespace: initialHideWhitespace,
 			});
 			gitCtx = result.gitContext;
 			diffType = result.diffType;
@@ -869,7 +889,7 @@ async function createCodeReviewBrowserSession(
 			workspace = await buildLocalWorkspaceReview(cwd, {
 				requestedDiffType: options.diffType,
 				configuredDiffType: resolveDefaultDiffType(config),
-				hideWhitespace: config.diffOptions?.hideWhitespace ?? false,
+				hideWhitespace: initialHideWhitespace,
 			});
 			if (workspace.repos.length === 0) {
 				throw new Error("Not in a VCS repo and no nested Git/JJ/GitButler repositories were found.");
@@ -882,6 +902,10 @@ async function createCodeReviewBrowserSession(
 		}
 	}
 
+	if (options.signal?.aborted) {
+		await worktreeCleanup?.();
+		options.signal.throwIfAborted();
+	}
 	const server = await startServerWithSelfPreemption(() => startReviewServer({
 		sessionBridge: options.sessionBridge,
 		// The decision goes to the session that opened the review, or to the
@@ -892,6 +916,7 @@ async function createCodeReviewBrowserSession(
 		agentPresence: () => (isCtxAlive(ctx) || hasCurrentPiSession() ? "here" : "away"),
 		liveReviewAgent: piLiveReviewAgent(ctx),
 		rawPatch,
+		staticPatchSha256,
 		gitRef,
 		patchCwd: options.patchFile !== undefined ? options.cwd ?? ctx.cwd : undefined,
 		error: diffError,
@@ -905,6 +930,7 @@ async function createCodeReviewBrowserSession(
 		openStatePinned: openStateFromFlags,
 		gitRemoteCheck: options.gitRemoteCheck,
 		initialFingerprint,
+		initialHideWhitespace,
 		initialFileIdentities,
 		prMetadata,
 		prPatchIncomplete,
@@ -924,6 +950,10 @@ async function createCodeReviewBrowserSession(
 		onCleanup: worktreeCleanup,
 		guide: options.guide,
 	}));
+	if (options.signal?.aborted) {
+		server.stop();
+		options.signal.throwIfAborted();
+	}
 
 	// The browser and the agent get the reader's URL (`?guide=` when asked).
 	return startBrowserDecisionSession({ url: server.readerUrl, stop: server.stop, hostControl: server.hostControl }, ctx, server.waitForDecision, undefined, {

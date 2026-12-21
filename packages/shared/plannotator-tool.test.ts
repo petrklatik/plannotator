@@ -1,9 +1,15 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { resolve } from 'node:path'
+import { parseReviewArgs } from './review-args'
 import {
+  plannotatorCommandToToolInput,
   isOlderCliBundleRefusal,
   normalizePlannotatorSessionId,
   plannotatorBundleSubject,
   parsePlannotatorToolInput,
+  preparePlannotatorToolPatchFile,
   plannotatorDecisionHeading,
   plannotatorDistinctSubjects,
   plannotatorSameTarget,
@@ -40,6 +46,50 @@ describe('plannotator tool: arguments', () => {
     expect(args({ action: 'last' })).toEqual([])
   })
 
+  test('a relative patch file is resolved and passed as one literal argument', async () => {
+    const cwd = mkdtempSync(resolve(tmpdir(), 'plannotator-tool-patch-'))
+    try {
+      const patchFile = resolve(cwd, 'review patch.diff')
+      writeFileSync(patchFile, 'diff --git a/test.txt b/test.txt\n')
+      for (const [path, expected] of [['review patch.diff', patchFile], ['.', null], ['missing.diff', null]] as const) {
+        const parsed = parsePlannotatorToolInput({ action: 'review', options: { patchFile: path } })
+        if (!parsed.ok) throw new Error(parsed.error)
+        const error = await preparePlannotatorToolPatchFile(parsed.input, name => {
+          const file = resolve(cwd, name)
+          return statSync(file, { throwIfNoEntry: false })?.isFile() ? file : null
+        })
+        if (expected) {
+          expect(error).toBeUndefined()
+          expect(plannotatorToolArgs(parsed.input)).toEqual(['--patch-file', expected])
+        } else {
+          expect(error).toContain('existing regular file')
+        }
+      }
+    } finally {
+      rmSync(cwd, { force: true, recursive: true })
+    }
+  })
+
+  test('passes literal Hg scope and historical comparison to the review command', () => {
+    const hg = { paths: ['src', ' notes/review file.md ', '"literal"'], diffType: 'hg-range:first..last' }
+    expect(parseReviewArgs(args({ action: 'review', options: { hg } }))).toMatchObject({
+      hgPaths: hg.paths, diffType: hg.diffType, errors: [],
+    })
+    const flags = `--hg-path src --hg-path " notes/review file.md " --hg-path '"literal"' --diff-type hg-range:first..last`
+    expect(parseReviewArgs(flags)).toMatchObject({
+      hgPaths: hg.paths, diffType: hg.diffType, errors: [],
+    })
+    expect(plannotatorCommandToToolInput(`plannotator review ${flags}`)).toEqual({ action: 'review', options: { hg } })
+    expect(plannotatorCommandToToolInput(`plannotator review ${flags} --diff-type hg-uncommitted`)).toBeNull()
+    expect(plannotatorCommandToToolInput('plannotator review --diff-type uncommitted')).toBeNull()
+    expect(args({ action: 'review', options: { hg: { paths: [], diffType: '' } } })).toEqual([])
+    expect(error({ action: 'review', options: { hg: { paths: [], diffType: 'hg-uncommitted' } } })).toContain('options.hg.paths')
+    expect(error({ action: 'review', target: 'https://github.com/o/r/pull/7', options: { hg } })).toContain('options.hg')
+    expect(error({ action: 'review', options: { base: 'main', hg } })).toContain('options.hg')
+    expect(error({ action: 'review', options: { patchFile: 'review.diff', hg } })).toContain('options.patchFile')
+    expect(parseReviewArgs(['--patch-file', 'review.diff', '--hg-path', 'src']).errors).not.toEqual([])
+  })
+
   // #1907: a review's gate is the host's (deliver a bare Approve as a
   // message); passing --gate on would make a CLI older than `review --gate`
   // refuse the launch.
@@ -73,6 +123,11 @@ describe('plannotator tool: strict validation', () => {
     expect(error({ action: 'review', options: { guide: 7 } })).toContain('options.guide')
     expect(error({ action: 'review', options: { guide: '--json' } })).toContain('"-"')
     expect(error({ action: 'review', json: true })).toContain('unknown field')
+    expect(error({ action: 'annotate', target: 'notes.md', options: { patchFile: 'review.diff' } })).toContain('options.patchFile')
+    expect(error({ action: 'review', target: '.git', options: { patchFile: 'review.diff' } })).toContain('cannot be used with target')
+    expect(error({ action: 'review', options: { base: 'main', patchFile: 'review.diff' } })).toContain('cannot be used with target or options.base')
+    expect(error({ action: 'review', options: { patchFile: '--json' } })).toContain('"-"')
+    expect(error({ action: 'review', options: { patchFile: 'a.diff\nb.diff' } })).toContain('control')
     expect(error({ action: 'review', options: { diffType: 'staged' } })).toContain('unknown option')
     expect(error({ action: 'annotate', target: 'a.md', gate: 'yes' })).toContain('gate')
   })
@@ -80,7 +135,7 @@ describe('plannotator tool: strict validation', () => {
   test('the schema names exactly the fields the validator accepts', () => {
     expect(Object.keys(PLANNOTATOR_TOOL_INPUT_SCHEMA.properties).sort()).toEqual(['action', 'gate', 'options', 'session', 'target'])
     expect([...PLANNOTATOR_TOOL_INPUT_SCHEMA.properties.action.enum].sort()).toEqual(['annotate', 'close', 'last', 'list', 'review'])
-    expect(Object.keys(PLANNOTATOR_TOOL_INPUT_SCHEMA.properties.options.properties).sort()).toEqual(['base', 'guide', 'markdown'])
+    expect(Object.keys(PLANNOTATOR_TOOL_INPUT_SCHEMA.properties.options.properties).sort()).toEqual(['base', 'guide', 'hg', 'markdown', 'patchFile'])
   })
 })
 

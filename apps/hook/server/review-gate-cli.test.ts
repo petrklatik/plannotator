@@ -7,6 +7,7 @@
  * which a gated launch delivers as an "Approved" turn.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -23,9 +24,10 @@ const PATCH = [
   "+++ b/app.ts",
   "@@ -1 +1 @@",
   "-export const a = 1;",
-  "+export const a = 2;",
+  "+export const a = 'příliš';",
   "",
 ].join("\n");
+const APPROVAL_PROMPT = "Continue with the gated CLI test change.";
 
 beforeAll(() => {
   // The CLI imports the built HTML; API-only tests need just a stub.
@@ -46,15 +48,16 @@ async function waitFor<T>(read: () => T | null | undefined, ms = 20_000): Promis
   }
 }
 
-function start(flags: string[]) {
+function start(flags: string[], input: string | Buffer = `\uFEFF${PATCH}`, stdin = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "plannotator-review-gate-")));
   roots.push(root);
-  writeFileSync(join(root, "change.patch"), PATCH);
+  if (!stdin) writeFileSync(join(root, "change.patch"), input);
   const dataDir = join(root, "data");
   const launch = join(dataDir, "claude-code-mod", "session-1", "launch-1");
   mkdirSync(launch, { recursive: true });
+  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ prompts: { review: { approved: APPROVAL_PROMPT } } }));
   const files = { ready: join(launch, "ready"), result: join(launch, "result.json") };
-  const proc = Bun.spawn([process.execPath, "run", entry, "review", ...flags, "--patch-file", "change.patch"], {
+  const proc = Bun.spawn([process.execPath, "run", entry, "review", ...flags, "--patch-file", stdin ? "-" : "change.patch"], {
     cwd: root,
     env: {
       ...process.env,
@@ -70,9 +73,12 @@ function start(flags: string[]) {
       PLANNOTATOR_FEEDBACK_HISTORY: "0",
       PLANNOTATOR_REVIEW_PROGRESS: "0",
     },
+    stdin: stdin ? Buffer.from(input) : undefined,
     stdout: "pipe",
     stderr: "pipe",
   });
+  const stdout = new Response(proc.stdout).text();
+  const stderr = new Response(proc.stderr).text();
   const base = async () => {
     const line = await waitFor(() => {
       if (proc.exitCode !== null) throw new Error(`review exited ${proc.exitCode}`);
@@ -81,10 +87,8 @@ function start(flags: string[]) {
     return `http://localhost:${(JSON.parse(line) as { port: number }).port}`;
   };
   const finish = async () => {
-    const code = await proc.exited;
-    const stdout = await new Response(proc.stdout).text();
-    const stderr = await new Response(proc.stderr).text();
-    return { code, stdout, stderr, record: existsSync(files.result) ? JSON.parse(readFileSync(files.result, "utf8")) : null };
+    const [code, out, err] = await Promise.all([proc.exited, stdout, stderr]);
+    return { code, stdout: out, stderr: err, record: existsSync(files.result) ? JSON.parse(readFileSync(files.result, "utf8")) : null };
   };
   return { base, finish, proc };
 }
@@ -92,32 +96,51 @@ function start(flags: string[]) {
 describe("review --gate", () => {
   test("is accepted, and a bare Approve is a noop record carrying the approved prompt, delivered for a gated launch", async () => {
     const run = start(["--gate"]);
-    let base: string;
+    const kill = () => { if (run.proc.exitCode === null) run.proc.kill("SIGKILL"); };
+    const deadline = setTimeout(kill, 25_000);
     try {
-      base = await run.base();
-    } catch (error) {
-      run.proc.kill();
-      const { stderr } = await run.finish();
-      throw new Error(`${(error as Error).message}: ${stderr}`);
-    }
-    const response = await fetch(`${base}/api/feedback`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ approved: true, feedback: "", annotations: [] }),
-    });
-    expect(response.status).toBe(200);
-    const { code, stdout, record } = await run.finish();
-    expect(code).toBe(0);
-    // The CLI prints the approval as it always has.
-    expect(stdout.trim()).not.toBe("");
-    expect(record).toMatchObject({ v: 1, surface: "review", decision: "approved", noop: true, message: stdout.trim() });
+      const base = await run.base();
+      const diff = await fetch(`${base}/api/diff`, { signal: AbortSignal.timeout(5_000) });
+      expect(diff.status).toBe(200);
+      const { snapshotId, rawPatch } = await diff.json();
+      expect(rawPatch).toBe(PATCH);
+      const response = await fetch(`${base}/api/feedback`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ approved: true, snapshotId, feedback: "", annotations: [] }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      expect(response.status).toBe(200);
+      const { code, stdout, record } = await run.finish();
+      expect(code).toBe(0);
+      expect(stdout.trim()).toStartWith(`${APPROVAL_PROMPT}\n`);
+      expect(stdout.trim()).toEndWith(`Reviewed snapshot: patch ${createHash("sha256").update(`\uFEFF${PATCH}`).digest("hex")} (verified: bytes)`);
+      expect(record).toMatchObject({ v: 1, surface: "review", decision: "approved", noop: true, message: stdout.trim() });
 
-    // The mod only logs it for an ungated launch, and delivers it for a gated one.
-    const context = { subject: "change.patch", sessionId: "pn-abc123", overflowPath: "/unused/feedback.md" };
-    expect(deliveryFor(record, context).action).toBe("log");
-    const gated = deliveryFor(record, { ...context, deliverApproval: true });
-    expect(gated.action).toBe("submit");
-    expect(gated.action === "submit" && gated.text).toStartWith("Plannotator: change.patch (pn-abc123) — Approved.");
-    expect(gated.action === "submit" && gated.text).toContain(stdout.trim());
+      // The mod only logs it for an ungated launch, and delivers it for a gated one.
+      const context = { subject: "change.patch", sessionId: "pn-abc123", overflowPath: "/unused/feedback.md" };
+      expect(deliveryFor(record, context).action).toBe("log");
+      const gated = deliveryFor(record, { ...context, deliverApproval: true });
+      expect(gated.action).toBe("submit");
+      expect(gated.action === "submit" && gated.text).toStartWith("Plannotator: change.patch (pn-abc123) — Approved.");
+      expect(gated.action === "submit" && gated.text).toContain(stdout.trim());
+    } finally {
+      clearTimeout(deadline);
+      kill();
+      await run.proc.exited;
+    }
   }, 30_000);
+
+  test.each([false, true])("rejects malformed UTF-8 before opening a review (stdin: %s)", async (stdin) => {
+    const run = start(["--gate"], Buffer.concat([Buffer.from(PATCH), Buffer.from([0xff])]), stdin);
+    const deadline = setTimeout(() => run.proc.kill(), 4_000);
+    try {
+      const { code, stderr, record } = await run.finish();
+      expect(code).toBe(1);
+      expect(stderr).toContain("Static patch review requires valid UTF-8");
+      expect(record).toBeNull();
+    } finally {
+      clearTimeout(deadline);
+    }
+  });
 });

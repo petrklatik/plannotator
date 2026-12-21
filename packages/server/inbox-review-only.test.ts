@@ -26,6 +26,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { dirname, join } from "node:path";
 import { INBOX_CAPABILITY_AGENT_IDS, INBOX_CAPABILITY_SET_KEYS, INBOX_CAPABILITY_SWITCH_KEYS, type InboxCapabilitySetKey, type InboxNoteAgentId } from "@plannotator/core/inbox-types";
 import type { PlannotatorConfig } from "@plannotator/shared/config";
+import { createTestEnvironment } from "../../tests/helpers/environment";
 import { createFakeAgents, type FakeAgents } from "../../tests/helpers/fake-agents";
 import { addInboxNote, INBOX_NOTE_BLOCK, noteStatus, noteTarget, removeInboxNote } from "./inbox-agent-notes";
 import { createAgentEnvironmentFor, type AgentEnvironment } from "./inbox-agents";
@@ -38,14 +39,19 @@ realProcessTimeout();
 let fake: FakeAgents;
 let dataDir: string;
 let e: AgentEnvironment;
+const environment = createTestEnvironment(["PLANNOTATOR_DATA_DIR"], "plannotator-review-only-");
 
 beforeEach(() => {
   fake = createFakeAgents("plannotator-review-only-");
   dataDir = join(fake.root, "data");
   mkdirSync(dataDir, { recursive: true });
   e = createAgentEnvironmentFor({ platform: "linux", homeDir: fake.home, env: fake.env });
+  // Note writes also read config.json, so use this test's scratch data directory.
+  environment.reset();
+  process.env.PLANNOTATOR_DATA_DIR = dataDir;
 });
 afterEach(() => {
+  environment.restore();
   // Writable again, so the scratch folder can go.
   for (const path of written) if (existsSync(path)) chmodSync(path, 0o644);
   written.length = 0;

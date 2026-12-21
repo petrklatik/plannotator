@@ -379,6 +379,8 @@ export interface PlannotatorConfig {
    * on Pi, OpenCode 2 and DeepSeek Harness).
    */
   agentTool?: boolean;
+  /** Wait in the Pi/Oh My Pi code-review tool until the reviewer decides. Default: false. */
+  reviewWait?: boolean;
   /**
    * Plan review of Claude Code's ExitPlanMode (Claude Code only: Pi and
    * OpenCode have no such hook). `false` leaves plan approval to Claude
@@ -386,6 +388,8 @@ export interface PlannotatorConfig {
    * PLANNOTATOR_PLAN_REVIEW wins over this key. Default: true.
    */
   planReview?: boolean;
+  /** Allow plan submission without browser review in Pi or Oh My Pi. Default: true. */
+  planAutoApprove?: boolean;
   /**
    * Pi: when the Plannotator extension on disk is newer than the one this
    * Pi loaded, Pi reloads itself once the session is quiet (no run, no open
@@ -2620,6 +2624,14 @@ export function resolveAgentTool(
   return parseAgentToolEnv(env) ?? parseConfigBoolean(config.agentTool) ?? AGENT_TOOL_DEFAULTS[host];
 }
 
+/** Whether the Pi review tool waits in the current turn. */
+export function resolveReviewWait(config: PlannotatorConfig, env: NodeJS.ProcessEnv): boolean {
+  const value = env.PLANNOTATOR_REVIEW_WAIT?.trim().toLowerCase();
+  if (value === "1" || value === "true" || value === "on") return true;
+  if (value === "0" || value === "false" || value === "off" || value === "disabled") return false;
+  return parseConfigBoolean(config.reviewWait) ?? false;
+}
+
 /** The PLANNOTATOR_PLAN_REVIEW override, or undefined when it does not decide. */
 export function parsePlanReviewEnv(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
   const v = env.PLANNOTATOR_PLAN_REVIEW?.trim().toLowerCase();
@@ -2634,6 +2646,14 @@ export function parsePlanReviewEnv(env: NodeJS.ProcessEnv = process.env): boolea
  */
 export function resolvePlanReview(config: PlannotatorConfig, env: NodeJS.ProcessEnv): boolean {
   return parsePlanReviewEnv(env) ?? parseConfigBoolean(config.planReview) ?? true;
+}
+
+/** Whether Pi may approve a plan when interactive browser review is unavailable. */
+export function resolvePlanAutoApprove(config: PlannotatorConfig, env: NodeJS.ProcessEnv): boolean {
+  const value = env.PLANNOTATOR_PLAN_AUTO_APPROVE?.trim().toLowerCase();
+  if (value === "1" || value === "true" || value === "on") return true;
+  if (value === "0" || value === "false" || value === "off" || value === "disabled") return false;
+  return parseConfigBoolean(config.planAutoApprove) ?? true;
 }
 
 /**

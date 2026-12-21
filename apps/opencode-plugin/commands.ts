@@ -19,6 +19,7 @@ import { resolveReviewOpenState } from "@plannotator/shared/review-open-state";
 import { detectProjectName } from "@plannotator/server/project";
 import { parsePRUrl, checkPRAuth, fetchPR, getCliName, getMRLabel, getMRNumberLabel, getDisplayRepo } from "@plannotator/server/pr";
 import { loadConfig, resolveDefaultDiffType, resolveDefaultDiffTypeFor, resolveUseJina } from "@plannotator/shared/config";
+import { withReviewedSnapshot } from "@plannotator/shared/review-approval";
 import {
   composeReviewApprovedMessage,
   getAnnotateApprovedWithNotesPrompt,
@@ -124,7 +125,7 @@ export async function handleReviewCommand(
   // Caller-pinned open state (--base/--diff-type): session-only seed, same
   // contract as the CLI. Fatal validation failures surface through the
   // plugin's existing log path and refuse to start a session.
-  const openStatePinned = reviewArgs.base !== undefined || reviewArgs.diffType !== undefined;
+  const openStatePinned = reviewArgs.base !== undefined || reviewArgs.diffType !== undefined || reviewArgs.hgPaths !== undefined;
   let initialBaseFromFlags: string | undefined;
   let initialBaseExplicit = false;
 
@@ -132,6 +133,7 @@ export async function handleReviewCommand(
   let gitRef: string;
   let diffError: string | undefined;
   let initialFingerprint: string | undefined;
+  let initialHideWhitespace: boolean | undefined;
   let initialFileIdentities: Record<string, string> | undefined;
   let userDiffType: DiffType | WorkspaceDiffType | undefined;
   let gitContext: Awaited<ReturnType<typeof prepareLocalReviewDiff>>["gitContext"] | undefined;
@@ -184,6 +186,7 @@ export async function handleReviewCommand(
     client.app.log({ level: "info", message: "Opening code review UI..." });
 
     const config = loadConfig();
+    initialHideWhitespace = config.diffOptions?.hideWhitespace ?? false;
     const managedVcs = await detectManagedVcs(reviewCwd, reviewArgs.vcsType);
     if (reviewDirectory) reviewCwd = await managedVcs?.getRoot?.(reviewCwd) ?? reviewCwd;
     const cwd = reviewCwd;
@@ -194,6 +197,7 @@ export async function handleReviewCommand(
         | "gitbutler"
         | "jj"
         | "p4"
+        | "hg"
         | undefined;
       let baseResolves: boolean | undefined;
       if (openStatePinned && reviewArgs.base !== undefined && providerId === "git") {
@@ -226,8 +230,9 @@ export async function handleReviewCommand(
           vcsType: reviewArgs.vcsType,
           requestedDiffType: openState.requestedDiffType,
           requestedBase: openState.requestedBase,
+          hgPaths: reviewArgs.hgPaths,
           configuredDiffType: resolveDefaultDiffTypeFor(config, managedVcs?.id),
-          hideWhitespace: config.diffOptions?.hideWhitespace ?? false,
+          hideWhitespace: initialHideWhitespace,
         });
         gitContext = diffResult.gitContext;
         userDiffType = diffResult.diffType;
@@ -260,7 +265,7 @@ export async function handleReviewCommand(
       }
       workspace = await buildLocalWorkspaceReview(cwd, {
         configuredDiffType: resolveDefaultDiffType(config),
-        hideWhitespace: config.diffOptions?.hideWhitespace ?? false,
+        hideWhitespace: initialHideWhitespace,
       });
       if (workspace.repos.length === 0) {
         client.app.log({ level: "error", message: "Not in a VCS repo and no nested Git/JJ/GitButler repositories were found." });
@@ -298,6 +303,7 @@ export async function handleReviewCommand(
     gitRemoteCheck: reviewArgs.gitRemoteCheck,
     guide: reviewArgs.guide,
     initialFingerprint,
+    initialHideWhitespace,
     initialFileIdentities,
     prMetadata,
     workspace,
@@ -350,7 +356,7 @@ export async function handleReviewCommand(
       // `platform: true`, goes through verbatim, no suffix.
       // Approvals carry the reviewer's approve-time notes after the prompt.
       const message = result.approved
-        ? composeReviewApprovedMessage("opencode", result.feedback)
+        ? withReviewedSnapshot(composeReviewApprovedMessage("opencode", result.feedback), result.snapshot)
         : result.platform === true
           ? result.feedback
           : `${result.feedback}${getReviewDeniedSuffix("opencode")}`;
