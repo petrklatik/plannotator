@@ -2,7 +2,7 @@
 
 `fork-ci` runs Candidate on schedule or by manual dispatch. `downstream/stable` is the rolling integration source; the latest published `qualified/<version>` release is the install authority. Use the plugin archive and Linux x64 CLI from that same release, verifying both SHA-256 values in `manifest.json`. Do not update either component from upstream independently. Official OMP and OpenCode keep their existing launchers and update settings.
 
-Candidate pins a stable upstream release, merges it into the last qualified source, and runs its full standard test lanes plus the packaged host checks. Only trusted publication jobs can move the fork's release refs. A conflict or test failure leaves the published pair unchanged. Run Candidate manually if the cron does not fire.
+Candidate pins a stable upstream release, merges the last qualified source into it, and runs its full standard test lanes plus the packaged host checks. Only trusted publication jobs can move the fork's release refs. A conflict or test failure leaves the published pair unchanged. Run Candidate manually if the cron does not fire.
 
 ## Installed workflow
 
@@ -30,7 +30,7 @@ For recovery of the original pre-cutover installation only, run `bash fork/resto
 
 ## Resolve an integration conflict
 
-Use the two SHAs in the failure, merge the pinned upstream commit into the last qualified source on a temporary fork-only branch, and review the resolution. Push that branch, then dispatch Candidate with the same `upstream_ref` and the full reviewed `integration_ref`. Both ancestors must be present. Candidate does not push to upstream PR heads or post comments. After B [#4718](https://github.com/backnotprop/plannotator/pull/4718), D [#4719](https://github.com/backnotprop/plannotator/pull/4719), C [#4722](https://github.com/backnotprop/plannotator/pull/4722), H [#4720](https://github.com/backnotprop/plannotator/pull/4720), or G [#4725](https://github.com/backnotprop/plannotator/pull/4725) ships upstream, inspect the net diff and remove only redundant downstream behavior using the same reviewed path.
+Use the two SHAs in the failure. Start a temporary fork-only branch at the pinned upstream commit, merge the last qualified source into it, and review the resolution. The pinned upstream commit must be the first parent so the standard CI checks compare downstream changes against it. Push that branch, then dispatch Candidate with the same `upstream_ref` and the full reviewed `integration_ref`. Candidate does not push to upstream PR heads or post comments. After B [#4718](https://github.com/backnotprop/plannotator/pull/4718), D [#4719](https://github.com/backnotprop/plannotator/pull/4719), C [#4722](https://github.com/backnotprop/plannotator/pull/4722), H [#4720](https://github.com/backnotprop/plannotator/pull/4720), or G [#4725](https://github.com/backnotprop/plannotator/pull/4725) ships upstream, inspect the net diff and remove only redundant downstream behavior using the same reviewed path.
 
 ## Recover interrupted publication
 

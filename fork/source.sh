@@ -55,14 +55,18 @@ prepare() {
     git -C .candidate-source merge-base --is-ancestor "$previous" "$INTEGRATION_REF" &&
       git -C .candidate-source merge-base --is-ancestor "$incoming" "$INTEGRATION_REF" || fail 'Integration does not contain both pinned parents'
   fi
-  git -C .candidate-source worktree add -q --detach "$PWD/candidate" "${INTEGRATION_REF:-$previous}"
-  if [[ -z ${INTEGRATION_REF:-} ]] && ! git -C candidate -c user.name='Candidate Builder' -c user.email=candidate-builder@users.noreply.github.com merge --no-ff --no-edit "$incoming"; then
-    printf '::error::Cannot integrate %s (%s) into %s\n' "$tag" "$incoming" "$previous" >&2
+  # Match upstream CI's checkout: HEAD^1 is the target branch, used as the test baseline.
+  git -C .candidate-source worktree add -q --detach "$PWD/candidate" "${INTEGRATION_REF:-$incoming}"
+  if [[ -z ${INTEGRATION_REF:-} ]] && ! git -C candidate -c user.name='Candidate Builder' -c user.email=candidate-builder@users.noreply.github.com merge --no-ff --no-edit "$previous"; then
+    printf '::error::Cannot integrate downstream %s into %s (%s)\n' "$previous" "$tag" "$incoming" >&2
     git -C candidate diff --name-only --diff-filter=U >&2
     exit 1
   fi
   source=$(git -C candidate rev-parse HEAD)
   [[ $source != "$previous" ]] || fail 'Integration must advance the downstream source'
+  if [[ $incoming != "$previous_upstream" ]]; then
+    [[ $(git -C candidate rev-parse --verify --quiet HEAD^1) == "$incoming" ]] || fail "Integration must have upstream $tag as its first parent"
+  fi
   git -C candidate branch candidate "$source"
   git -C candidate bundle create "$PWD/handoff/source.bundle" refs/heads/candidate "^$previous" "^$incoming"
   jq -n --arg previous "$previous" --arg source "$source" --arg tag "$tag" --arg incoming "$incoming" \
