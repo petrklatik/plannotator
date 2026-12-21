@@ -20,18 +20,18 @@ import { createRoot, type Root } from 'react-dom/client';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { InboxListSection, InboxQuestion } from '@plannotator/core/inbox-types';
 import { inboxStillOpenRevise } from '@plannotator/core/inbox-questions';
 import { resetListGroupsForTests } from './listGroups';
 import { hover } from './testing/tooltip';
 import { expectFocusOn } from '../../tests/helpers/focus';
+import { SERVER_SCRIPT } from '../../tests/helpers/inbox-dom-server-script';
 
 const hasDom = typeof document !== 'undefined';
 const { InboxApp } = (hasDom ? await import('./App') : {}) as typeof import('./App');
 
 /** The real Inbox, in its own process: happy-dom's Response cannot be served from this one. */
-const SERVER_SCRIPT = resolve(import.meta.dir, '../../tests/helpers/inbox-dom-server.ts');
 
 let child: ReturnType<typeof Bun.spawn> | null = null;
 let port = 0;
@@ -446,9 +446,9 @@ test.skipIf(!hasDom)('the row hover action marks read without opening the thread
   act(() => (el.querySelector('[data-list-refresh]') as HTMLButtonElement).click());
   await until(() => el.querySelector('[data-section-id="quiet"] .ib-n')?.textContent === '1', 'the row in Quiet');
   expect(sectionOfRow(el, ids.waiting)).toBeNull();
-  // Quiet is folded: open it, and the row says why it is there, with no action of its own.
+  // Quiet is folded: open it, and the row simply looks read: no words, no action of its own.
   act(() => (el.querySelector('[data-section-id="quiet"] .ib-band') as HTMLButtonElement).click());
-  expect(el.querySelector(`[data-row="${ids.waiting}"] .ib-c .ib-cs`)?.textContent).toBe('Read');
+  expect(el.querySelector(`[data-row="${ids.waiting}"] [data-count-words]`)).toBeNull();
   expect(el.querySelector(`[data-row="${ids.waiting}"] [data-row-mark-read]`)).toBeNull();
 });
 

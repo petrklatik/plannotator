@@ -47,7 +47,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { INBOX_T3_DRIVERS, inboxLaunchTokenOk, t3AgentName, t3ListedModelOf, t3NewestModelOf, type T3ModelPick } from "@plannotator/core/inbox-launch-choice";
-import { INBOX_T3_HOST, INBOX_T3_NAME, isT3ThreadId, type InboxLaunchInner, type InboxLaunchRecord, type InboxMessage } from "@plannotator/core/inbox-types";
+import { INBOX_T3_HOST, INBOX_T3_NAME, isT3ThreadId, type InboxLaunchInner, type InboxLaunchRecord, type InboxMessage, isAgentAuthor, isPersonAuthor } from "@plannotator/core/inbox-types";
 import { agentHomeAllowed, type AgentEnvironment } from "./inbox-agents";
 import { shellQuote } from "./inbox-launch-claude";
 import type { LaunchEnv } from "./inbox-launch-env";
@@ -192,9 +192,10 @@ export function t3MadeOf(attempt: T3StartAttempt | null, title: string, listed: 
 type Written = Pick<InboxMessage, "author" | "created_at" | "to" | "tags">;
 
 /**
- * The agent a T3 start of this launch put in its thread, known by what it wrote in this Inbox thread. T3 gives its
- * thread's id (`T3CODE_THREAD_ID`) only to the Claude it runs, which writes as that thread (host "t3"); Codex,
- * OpenCode and Pi write under their own session ids, and nothing T3 says (`thread show`/`list`) names those. The thread
+ * The agent a T3 start of this launch put in its thread, known by what it wrote in this Inbox thread. Of the agents T3
+ * gives its thread's id (`T3CODE_THREAD_ID`), only Claude writes as that thread (host "t3"): Codex writes as its Codex
+ * thread while this machine has the `t3` a launch needs (the shim's `t3Here`), and OpenCode and Pi write under their own
+ * session ids through their Inbox clients; nothing T3 says (`thread show`/`list`) names those. The thread
  * id is told only to the agent of that thread, in the first turn the start put in. So: the first agent message here
  * since the start, from a session of the launch's own agent (`agent`) or, for a Claude Code launch only, a T3 thread
  * (`own`, the thread the launch is on, once known), whose first words in this Inbox are in this thread
@@ -206,11 +207,11 @@ export function t3LaunchWriterOf(messages: readonly Written[], at: { threadId: s
   // Oldest first: an agent the person brought in before it wrote (a reply to the agent afterwards changes nothing).
   const brought = new Set<string>();
   for (const m of messages) {
-    if (m.author.kind === "person") {
+    if (isPersonAuthor(m.author)) {
       if (m.to) brought.add(m.to.session);
       for (const tag of m.tags ?? []) brought.add(tag.session);
     }
-    if (m.author.kind !== "agent" || !m.author.session || m.author.session.startsWith("launch:")) continue;
+    if (!isAgentAuthor(m.author) || !m.author.session || m.author.session.startsWith("launch:")) continue;
     const { host, session } = { host: m.author.host ?? "", session: m.author.session };
     // Only Claude Code writes as its T3 thread: a T3 thread's words never count for a Codex, OpenCode or Pi launch.
     const ours = host === at.agent || (at.agent === "claude-code" && host === INBOX_T3_HOST && isT3ThreadId(session) && (at.own === null || at.own === session));

@@ -22,7 +22,7 @@ import { WarmCodeHighlight } from './components/WarmCodeHighlight';
 import { threadDrawReady } from './threadDrawReady';
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { probedInboxQueryClient } from './data/heldProbe';
-import { useMachineViews } from './data/machineViews';
+import { useMachineViews } from './data/machineViews'; import { onOwnLaterNew } from './data/later'; import { isInboxLaterId } from '@plannotator/core/inbox-later';
 import { useArchivedTotal } from './data/archivedTotal';
 import { pruneThreads, readThread, staleMachineThreads, staleThreads } from './data/queries/thread';
 import { listCursorOf, putList, readListTaking, useListModel, type ListCursor } from './data/queries/list';
@@ -41,11 +41,12 @@ import { escapeOnPage } from './app/reviewsEscape';
 import { useListTags } from './app/useListTags';
 import { useDecisionQueue } from './decisions/useDecisionQueue';
 import { useDecideSitting, type DecideSitting } from './app/useDecideSitting';
-import { decideAway, tuckDecide } from './app/decideTuck';
+import { decideAway, decideSent, tuckDecide } from './app/decideTuck';
 import { useSnoozeBack } from './app/useSnoozeBack';
 import { usePageReload } from './app/usePageReload';
 import { takeBoardChanged } from './board/boardChanged';
 import { WarmWindowParts } from './lazyParts';
+import { useAskAgain } from './askAgain';
 import { TooltipProvider, TOOLTIP_SKIP_DELAY_MS } from '@plannotator/ui/components/Tooltip';
 import { TIP_DELAY_MS } from './components/Tip';
 import { configStore } from '@plannotator/ui/config';
@@ -53,7 +54,6 @@ import { selectionToolbarShowing } from './selectionToolbar';
 import { storage } from '@plannotator/ui/utils/storage';
 import { setSidebarSectionOpen } from './sidebarSections';
 import { inboxPullIsOpen, inboxPullStacks, type InboxDecision, type InboxHealth, type InboxListRow, type InboxReplyDraftRow, type InboxListSection, type InboxQuestion, type InboxAgentRow, type InboxAgentsModel, type InboxPull, type InboxPullStack, type InboxTourChange, type InboxComposeLaunch, type InboxReaction, type InboxRestartAgents } from '@plannotator/core/inbox-types';
-import { DecisionMode } from './decisions/DecisionMode';
 import { DecisionPill } from './decisions/entry';
 import {
   InboxApiError,
@@ -61,7 +61,7 @@ import {
   onReplySent,
   adoptPageSession,
   pageServerSession,
-  setPageSession,
+  setPageSession, waitPageSessionOn,
   subscribeInboxEvents,
   inboxAskOn,
   type InboxEvent, type CardsModel, type DraftView, type InboxRevealId, type InboxStorageModel, type UpdateCheckFailing,
@@ -73,7 +73,7 @@ import {
   type WhatsNewReleasesModel,
 } from './api';
 import { listReadRefused, readFirstList } from './firstListRead';
-import { adoptRestartedInbox, inboxReconnected, type RestartHello } from './sessionAdopt';
+import { adoptRestartedInbox, inboxReconnected, storeReplaced, type RestartHello } from './sessionAdopt';
 import { newRecordBatch, noteOwnRecord, noteRecord } from './openThreadReads';
 import { patchShownRow, readRowPatch, shownRowOf } from './rowActions';
 import { createOwnSaves } from './ownSaves';
@@ -86,10 +86,11 @@ import { ASK_AGENT_TO_UPDATE, ASK_AGENT_TO_UPDATE_THREAD, MachineUpdateDialog } 
 import { discardPreparedInboxEvents, nudgeInboxEvents, prepareInboxEvents } from './sharedEvents';
 import { refreshGate } from './app/refreshGate';
 import { linkFailed, useLinkRetry } from './app/useLinkRetry';
-import { readListView, useListView, type ListSort } from './listView';
+import { useListView, type ListSort } from './listView';
 import { useShowLight } from './showLight';
 import { useHeldRead } from './app/useHeldRead';
 import { ListFilterEmpty, RecentViewEmpty, clearedFrom } from './components/ListFilter';
+import { useLateLook } from './lateLook';
 import { addOwnThreads, drawnSection, foldedBand, listGroups, putReadRowBack, putRowBack, refreshHeldDraft, refreshHeldRows, replaceHeldRow, goneRows, hasRows, settleOwn, settlesOnBack, settleThread, showBroughtIn, snoozeChangedRows, shownAfter, waitingCount, type OpenThread, priorityChangedRows } from './held';
 import { deliveriesReadList } from './rowDelivery';
 import { inboxAgentsWatched, setInboxAgentsRead, inboxAgentsNow } from './agentsList';
@@ -112,7 +113,8 @@ import { plural, shortAgentName, tildePath } from './format';
 import { copyMarkdown, threadCopyCount, threadMarkdown } from './copyMarkdown';
 import { shellLine, type ConnectContext } from './harnesses';
 import { Sidebar } from './components/Sidebar';
-import { ActivityChart } from './components/ActivityChart';
+import { ActivityChart, ComposeDialog, DecisionMode, ReviewPane } from './appParts';
+import { holdPress, takePress } from './newBuild';
 import { FilePanels } from './components/filePanel';
 import { AccountsProvider } from './useAccounts';
 import { WaitingAgents, usePlanRecovery } from './planRecovery';
@@ -134,7 +136,7 @@ import { inboxAppShortcuts } from './shortcuts/app.shortcuts';
 import { ShortcutMap } from './components/ShortcutMap';
 import { EmptyState } from './components/EmptyState';
 import { Icon } from './icons';
-import { TourBar, TourCoach, TourLoading, TourMain, TourNavigation, loadTour, tourComposeBody, tourComposeTransport, tourView, useReducedMotion, useTourFixture, useTourReplay } from './tour/Tour';
+import { TourBar, TourLoading, TourNavigation, loadTour, tourComposeBody, tourComposeTransport, tourView, useReducedMotion, useTourFixture, useTourReplay } from './tour/tourShell'; import { TourCoach, TourMain } from './tour/tourParts';
 import { TourEntry, tourEntryModel } from './tour/TourEntry';
 import { TOUR_FIT_LINES, TOUR_FIT_TITLE, TourIntro } from './tour/Fit';
 import { TOUR_COMPOSE_STEP, TOUR_FIRST_QUESTION_PROMPT, TOUR_PROJECT_ID, TOUR_SETTINGS_STEP, TOUR_START, TOUR_STEPS, TOUR_THREAD, tourCanBack, tourCanForward, tourCoach, tourCoachSpeech, tourReducer, type TourAction, type TourDegraded, type TourUi } from './tour/model';
@@ -156,7 +158,8 @@ import { useSystemProjects } from './system/projects';
 import { systemDropped, systemEscapeTo, systemKept } from './system/route';
 import { feedbackCopiedToast, feedbackPrompt } from './feedbackPrompt';
 import { agentsRead, connectLineNews, noteQuestionRows } from './agents';
-import { RoutineChangedLine, ScheduledRoute, useRoutinesRow } from './scheduled/ScheduledPage';
+import { useRoutinesRow } from './scheduled/ScheduledNav';
+import { RoutineChangedLine } from './scheduled/ChangedLine';
 import { HiddenPage, spacesShown, useGridOn } from './app/hiddenPages';
 import { isFirstRun, QuietPane, SuperDialogHost, useExperimentalSwitches, useWorkDecisionsIntro } from './app/experimentalSwitches';
 import { pageLinks } from './app/pageLinks';
@@ -174,23 +177,24 @@ import { adoptVoiceSettings } from './voice';
 import { useVoiceIntro, VOICE_INTRO_MIN_WORDS, VOICE_INTRO_MOMENT_MS } from './voiceIntro';
 import { SnoozeIntro } from './components/SnoozeIntro';
 import { oneTimeDialogShownThisLoad, snoozeIntroBlockedBy, useSnoozeIntro } from './snoozeIntro';
-import { useLineLatch, viewChoiceRevealClear, viewChoiceRevealLeaveCounts, viewChoiceRevealMayClaim, viewChoiceWanted, idleClockArmed, noteRevealThread, openThreadAsks, revealArmed, broRevealIdleCounts, broRevealLeaveCounts, grillMeTipIdleCounts, grillMeTipLeaveCounts, REVEAL_TIMES, starRevealLeaveCounts, useBoardReveal, useLineReveal, useStarReveal } from './reveal';
+import { useLineLatch, idleClockArmed, noteRevealThread, openThreadAsks, revealArmed, broRevealIdleCounts, broRevealLeaveCounts, grillMeTipIdleCounts, grillMeTipLeaveCounts, REVEAL_TIMES, starRevealLeaveCounts, useBoardReveal, useLineReveal, useStarReveal } from './reveal';
 import { useIdleClock } from './idleClock';
 import { launchTipDue } from './compose/launchTip';
 import { useLaunchTipClaim } from './data/actions/launchTip';
 import { type RevealFeature, turnOnFromReveal as turnOnRevealFeature } from './revealTurnOn';
 import { NativeDiagramProvider } from '@plannotator/ui/components/diagram/NativeDiagramProvider';
-import { canOfferClaudeUsage, capabilityListener } from './capabilities';
+import { capabilityListener } from './capabilities';
 import { openSnoozeMenu } from './snoozeIntroTry';
 import { adoptSavedRows, hearRowsEvent, listLookReadMark, readListLook, writeListLookOptions } from './listLook';
 import { adoptSavedSidebar, hearSidebarEvent, sidebarLayoutReadMark, useSidebarCustomizerOpen } from './sidebarLayout';
 import { adoptShowArchived } from './showArchived';
 import { useArchivedGroup } from './data/actions/archivedGroup';
 import { sidebarTipDue, useSidebarTip } from './sidebarTip';
+import { heldTipDue, straightInRead, useHeldTipHost, useNoticeWithHeldTip } from './app/heldTip';
 import { SidebarTipCard } from './components/SidebarTipCard';
+import { RefreshTip, noteRefreshByPerson, refreshTipDue } from './components/RefreshTipCard';
 import { SidebarCustomizer } from './components/SidebarCustomizer';
 import { customizerDrawnItems } from './sidebarItems';
-import { ReviewPane } from './components/ReviewPane';
 import { AboutBlock, FailedDialog, GeneralUpdateRow, RestartDialog, UpdateDialog, WhatsNewPage, type WhatsNewError } from './components/Updates';
 import { unsentReply } from './unsent';
 import { STALE_HEALTH_MS, useStalePage } from './stalePage';
@@ -198,7 +202,7 @@ import { StalePageNotice } from './components/StalePageNotice';
 import { ReconnectingLine, useReconnectLineShown } from './components/ReconnectingLine';
 import { InboxToast, type InboxToastModel, toastSpeech } from './components/Toast';
 import { saveTour as saveTourChange, TOUR_DECIDED_COOKIE } from './tour/saveTour';
-import { focusFirst, landFocusAfterTour } from './focusLanding';
+import { focusFirst, focusWhenDrawn, landFocusAfterTour } from './focusLanding';
 import { projectWrites } from './projectWrites';
 import { priorityWrites } from './priorityWrites';
 import { snoozeWrites } from './snoozeWrites';
@@ -213,7 +217,7 @@ import { useBulkWrites } from './components/useCombines';
 import { markUnreadWrite, takeLookBack, undoMarkUnread } from './undoMarkUnread';
 import { canToggleRead, confirmSetAside, MARK_READ_LOOK_WAIT_MS, MARK_READ_UNDO_MS, MARK_UNREAD_RETRY_WAIT_MS, markReadToast, markUnreadToast, offersRowMarkRead, seenHeldInNew, setAsideCount, setAsideOf, type SetAsideAnswer, type SetAsideCount, warnsBeforeRead } from './markRead';
 import { MarkReadWarning } from './components/MarkReadWarning';
-import { useCoveredMarks } from './agents/motion';
+import { useShellCover } from './parts/shellCover';
 import { AgentDeleteDialog } from './agents/AgentDeleteDialog';
 import { agentDeleteThreads } from './agents/agentDelete';
 import { type RowMenuAction } from './rowMenu';
@@ -223,7 +227,7 @@ import { saveStar } from './starPop';
 import type { PinnedAction } from './components/PinnedRow';
 import { copyTextToClipboard } from '@plannotator/ui/utils/clipboard';
 import { newBatchId, projectAllArchived, projectBatchToast, type ProjectAction } from './projectMenu';
-import { latestAgentSeq, personOpened } from './seenOnSight';
+import { latestAgentSeq, loadLook, personOpened } from './seenOnSight';
 import { isPhone, isTouchPhone, trackKeyboard, usePhone } from './phone';
 import { installPasteFollowsField } from './pasteTarget';
 import { installPlainTextPaste } from '@plannotator/ui/utils/pasteInsert';
@@ -235,20 +239,18 @@ import { backTo, settleLanding } from './history';
 import { adoptSavedTheme, useInboxThemePick } from './theme';
 import { adoptSavedReviewSettings } from './reviewAnalysis';
 import { adoptSavedType } from './inboxFont';
-import { adoptSavedFavicon, chooseFavicon, useInboxFavicon } from './faviconChoice';
 import { adoptSavedReactions, hearReactionsEvent, onSavedReactionsFailed, reactionsReadMark } from './reactions';
 import type { SettingsSection } from './settingsRoute';
 import { hiddenKnownAnswers } from './feedbackKnown';
-import { ComposeDialog, type ComposeHeld, type ComposeJoined, type ComposeRequest, type ComposeSent } from './compose/ComposeDialog';
+import type { ComposeHeld, ComposeJoined, ComposeRequest, ComposeSent } from './compose/ComposeDialog';
 import { heldLaunchToast } from './compose/heldLaunch';
-import { ArtifactsWall, wallRowRoute } from './components/ArtifactsWall';
-import { readArtifactPins, sayArtifactPinHeld } from './artifactPins';
+import { ArtifactsWall } from './components/artifactsWallPart'; import { wallRowRoute } from './components/wallRows';
+import { readArtifactPins, sayArtifactMarks, sayArtifactPin } from './artifactPins';
 import { hearAgentFacesEvent, onAgentFaceRefused, readAgentFaces } from './agents/agentFaces';
 import { DraftsPage, draftThrownAway } from './compose/DraftsPage';
 import { useBoardWrites } from './board/boardWrites';
 import { pullsPageAddress } from './pulls/localRoute';
-import { preloadPages, AccountsPage, BoardPage, PullsPage, ReviewsOff, SettingsPage, SheetPage, StackPage } from './windowPages';
-import { PullReview } from './pulls/PullReview';
+import { preloadPages, AccountsPage, BoardPage, PullReview, PullsPage, ScheduledRoute, ReviewsOff, SettingsPage, SheetPage, StackPage } from './windowPages';
 import { usePulls, useRefCardReviews, useRowsAfterStore } from './pulls/usePulls';
 import type { SheetView } from './prs/SheetPage';
 import { tileOpens } from './prs/sheetModel';
@@ -262,7 +264,7 @@ import { BoardOff } from './board/BoardOff';
 import { BoardIntro } from './board/BoardIntro';
 import { BroIntro } from './components/BroIntro';
 import { GrillMeTip } from './components/GrillMeTip';
-import { ListViewIntro } from './components/ListViewIntro';
+import { useSimpleIntros } from './components/SimpleIntro';
 import { RulesIntro } from './components/RulesIntro';
 import { useRoutinesReveal } from './components/useRoutinesReveal';
 import { useGridNoticeReveal } from './grid/GridNotice';
@@ -274,8 +276,6 @@ import { StarAskCard } from '@plannotator/ui/components/StarAskCard';
 import { InboxStartDialogs } from './startDialogs';
 import { CodeReviewOfferOpen } from './components/CodeReviewOffer';
 import { useCodeReviewOffer } from './codeReviewOffer';
-import { TabIconChoice } from './components/TabIconChoice';
-import { useTabIconChoice } from './tabIconChoice';
 import { ThemeChooser } from './components/ThemeChooser';
 import { openThemeSettings, useThemeChooser } from './themeChooser';
 import { boardInitiativeOf, cardsInInitiative, liveInitiatives, newCardProject } from './board/model';
@@ -310,8 +310,9 @@ import { hashOf, writeRoute } from './app/writeRoute';
 import { useCombinedHead } from './app/useCombinedHead';
 import { useCookieSwitch } from './app/useCookieSwitch';
 import { useTickRailHost } from './thread/tickRailPref';
-import { TOUR_ENDED_STATE, settleTourEntry, settleOldExperimental, settleMovedSettings, stripStrayMsg, stripClickSignal, settleReviewsAlias } from './app/boot';
-import { closeByPerson, closeInPlace, closeTo, covering, listCovered, rowElement, tourPageInFront, focusAfterOpen, SETTINGS_LATE_MS, FIRST_RUN_AGENTS_REFRESH_MS, FIRST_RUN_AGENTS_MIN_GAP_MS, platformOf, replyInProgress, listIntroHeldBack } from './app/focus';
+import { useBareMessageLink } from './app/useBareMessageLink';
+import { TOUR_ENDED_STATE, settleTourEntry, settleOldExperimental, settleMovedSettings, stripClickSignal, settleReviewsAlias } from './app/boot';
+import { closeByPerson, closeInPlace, closeLayer, closeTo, covering, listCovered, rowElement, tourPageInFront, focusAfterOpen, SETTINGS_LATE_MS, FIRST_RUN_AGENTS_REFRESH_MS, FIRST_RUN_AGENTS_MIN_GAP_MS, platformOf, replyInProgress, listIntroHeldBack } from './app/focus';
 export { THREAD_READ_RETRY_MS, THREAD_READ_TIMEOUT_MS } from './app/constants';
 // The document UI's settings for the window, before the first render.
 import './configureUI';
@@ -414,7 +415,7 @@ function Inbox() {
     return () => void questionListeners.current.delete(listener);
   }, []);
   // Only the watched threads' decisions are held (the read lists the whole store's): decisions/keptRead.ts.
-  const refreshDecisions = useCallback(() => readKeptDecisions(inboxApi.decisions, decisionWatch.current, setDecisions), []);
+  const refreshDecisions = useCallback((fresh?: boolean) => readKeptDecisions((workers, threads) => inboxApi.decisions(workers, threads, fresh === true), decisionWatch.current, setDecisions), []);
   /** The latest list read's sections, for the event stream's `deliveries` (which reads again only while a delivery can move). */
   const latestSectionsRef = useRef<ListModel['sections'] | null>(null);
   latestSectionsRef.current = latest?.sections ?? null;
@@ -431,12 +432,7 @@ function Inbox() {
    */
   const [listSort, setListSort] = useState<ListSort>({ epoch: 0, keep: null });
   const sortedWhole = useCallback((keep: string | null = null) => setListSort((last) => ({ epoch: last.epoch + 1, keep })), []);
-  /**
-   * The threads whose opening look is on its way (sent, the list not read
-   * again since): their rows on screen and the header read them as looked at
-   * (held.ts `lookedRow`), so both offer Mark unread at once. A set: opening
-   * A then B before A's look lands keeps A read too.
-   */
+  /** The threads whose opening look is on its way (sent, the list not read again since): their rows on screen and the header read them as looked at (held.ts `lookedRow`), so both offer Mark unread at once. A set: opening A then B before A's look lands keeps A read too. */
   const [looking, setLooking] = useState<ReadonlySet<string>>(() => new Set());
   const stopLooking = useCallback((threadId: string) => {
     setLooking((current) => {
@@ -727,6 +723,7 @@ function Inbox() {
     };
   }, []);
   useInboxLinkClicks(inboxLink);
+  useBareMessageLink(route, () => showToast({ icon: 'warn', lead: 'Couldn’t find that message.' }));
 
   const listRow = useRef<string | null>(null);
   useEffect(() => {
@@ -736,7 +733,6 @@ function Inbox() {
       settleLanding();
       stripClickSignal();
       settleReviewsAlias();
-      stripStrayMsg();
       settleTourEntry();
       settleMovedSettings();
       const oldExperimental = settleOldExperimental();
@@ -749,7 +745,6 @@ function Inbox() {
     };
     stripClickSignal();
     settleReviewsAlias();
-    stripStrayMsg();
     settleOldExperimental();
     settleMovedSettings();
     window.addEventListener('hashchange', onHash);
@@ -781,6 +776,7 @@ function Inbox() {
     const body = prefersReducedMotion() ? null : listBody(rootRef.current);
     slideFrom.current = body ? captureSettle(body) : null;
   }, []);
+  const lateLook = useLateLook(useCallback(() => shownRef.current, []), setShown, armSlide, useCallback(() => !!routeRef.current.thread, []));
   /**
    * Show's brief light (design record "inbox-polish", item 6): the list on
    * screen when Show was pressed, until the list it brings in is drawn; then
@@ -843,10 +839,11 @@ function Inbox() {
       snoozeMoved.current.clear();
       const groups = listGroups(next);
       setShown((current) => (what === 'all' || current === null || !hasRows(current) ? groups : settleOwn(current, groups, openedHere.current, closed)));
+      lateLook.settled(what === 'own' && !opening ? closed : null, groups);
       settleHeldRead();
       sortedWhole();
     },
-    [armSlide, cancelSettle, sortedWhole, settleHeldRead],
+    [armSlide, cancelSettle, sortedWhole, settleHeldRead, lateLook],
   );
   useEffect(() => cancelSettle, [cancelSettle]);
 
@@ -870,8 +867,9 @@ function Inbox() {
       const gone = goneRows(shownRef.current, groups, routeRef.current.thread);
       if (gone.size > 0) armSlide();
       setShown((current) => shownAfter(current, groups, { adopt: false, keep: null, open: heldOpen(), gone }));
+      lateLook.read(groups);
     },
-    [armSlide, queryClient],
+    [armSlide, queryClient, lateLook],
   );
   const refreshList = useCallback(async (adopt: boolean, slide = false, refresh?: { light?: boolean; keepOpen?: boolean }) => {
     try {
@@ -899,6 +897,7 @@ function Inbox() {
         listTidyRead.current?.();
         return held;
       }
+      ({ adopt, slide, refresh } = straightInRead({ adopt, slide, refresh }, settingsRef.current)); // Settings' "straight into the list": news comes in as Show brings it.
       // The release the Inbox ran at the page's first list read, the one its session is from (sessionAdopt.ts).
       if (!firstList.current!.done) loadedVersion.current = typeof next.version === 'string' ? next.version : null;
       setPageSession(next.serverSession);
@@ -935,6 +934,7 @@ function Inbox() {
       const gone = adopt ? new Set<string>() : goneRows(shownRef.current, groups, routeRef.current.thread);
       if (gone.size > 0) armSlide();
       setShown((current) => shownAfter(current, groups, { adopt, keep, open: heldOpen(), gone }));
+      lateLook.read(groups);
       if (adopt) {
         sortedWhole(keep);
         settleHeldRead();
@@ -947,7 +947,7 @@ function Inbox() {
       linkFailed(cause);
       return null;
     }
-  }, [armSlide, sortedWhole, queryClient, settleHeldRead]);
+  }, [armSlide, sortedWhole, queryClient, settleHeldRead, lateLook]);
   // A link that fails fast (a phone back from the background): the list is read again on a short backoff (linkRetry.ts).
   useLinkRetry(() => refreshList(false).then((next) => next !== null || listReadFailure.current));
   const settleChanged = useCallback(
@@ -968,10 +968,10 @@ function Inbox() {
     void refreshDecisions();
     settleChanged(next, snoozeChangedRows);
   }, [refreshList, flushNotifications, refreshDecisions, settleChanged]);
-  const refreshPriority = useCallback(async () => settleChanged(await refreshList(false), priorityChangedRows), [refreshList, settleChanged]);
+  const refreshPriority = useCallback(async () => settleChanged(await refreshList(false), priorityChangedRows), [refreshList, settleChanged]); useEffect(() => onOwnLaterNew((id) => void refreshList(false).then((next) => { if (!next) return; armSlide(); const groups = listGroups(next); setShown((current) => (current === null ? groups : addOwnThreads(current, groups, [id]))); })), [refreshList, armSlide]); // A New message scheduled here (Send later) is the person's own act: its row comes in at once, never behind "N new" (held.ts addOwnThreads).
 
   /** Each pane's thread reads and open (panes/paneReads.ts). Seen on sight: a look's `through` rises once the server took it. */
-  const paneReads = usePaneReads({ client: queryClient, read: readThread, drawReady: threadDrawReady, latest: () => latestRef.current, firstList: () => firstList.current!, filesSignals }, panes);
+  const paneReads = usePaneReads({ client: queryClient, route: routeRef, read: readThread, drawReady: threadDrawReady, latest: () => latestRef.current, firstList: () => firstList.current!, filesSignals }, panes);
   /**
    * Per thread, the looks this tab has sent (the open look, seen on sight) and
    * the list read after each, until they land. Mark read waits for them, so it
@@ -1014,7 +1014,7 @@ function Inbox() {
   const seenOnSight = useCallback(
     (threadId: string, through: number) => {
       const current = paneReads.lookOf(threadId);
-      if (!current || (current.through !== null && current.through >= through)) return;
+      if (!current || (current.through !== null && current.through >= through) || loadLook.held(threadId, through)) return;
       lookPoster.post(threadId, through);
     },
     [lookPoster, paneReads],
@@ -1051,6 +1051,8 @@ function Inbox() {
       .catch(() => {});
   }, [noteLineAgain]);
 
+  /** The words a failed settings read put on Settings: the next read that succeeds takes them away, never a failed save's. */
+  const settingsReadError = useRef<string | null>(null);
   const refreshSettings = useCallback(async () => {
     void readAgentFaces();
     try {
@@ -1060,7 +1062,6 @@ function Inbox() {
       const next = await (takeSettingsAtLoad() ?? inboxApi.settings());
       adoptSavedTheme(next.theme);
       adoptSavedType(next);
-      adoptSavedFavicon(next.favicon);
       adoptSavedReactions(next.reactions, next.reactions_rev, reactionsMark);
       adoptSavedRows(next.rows, next.rows_rev, mark);
       adoptSavedSidebar(next.sidebar, next.sidebar_rev, sidebarMark);
@@ -1073,8 +1074,13 @@ function Inbox() {
       noteLineAgain(next.reveal);
       setSettings((current) => settingsTaken(current, next));
       setSettingsReadFailed(false);
+      const failedWith = settingsReadError.current;
+      settingsReadError.current = null;
+      if (failedWith !== null) setSettingsError((shown) => (shown === failedWith ? null : shown));
     } catch (cause) {
-      setSettingsError(cause instanceof Error ? cause.message : String(cause));
+      const message = cause instanceof Error ? cause.message : String(cause);
+      settingsReadError.current = message;
+      setSettingsError(message);
       setSettingsReadFailed(true);
     }
   }, []);
@@ -1453,11 +1459,11 @@ function Inbox() {
         });
         // The open thread's look was refused while the page carried the old session: recorded now, once.
         const open = routeRef.current.thread;
-        // A browser proof's log (sharedEvents.ts `trace`): what the page decided, and why not.
         const log = (globalThis as { __plannotatorInboxEventLog?: unknown }).__plannotatorInboxEventLog;
         if (Array.isArray(log) && result.state !== 'same') log.push({ type: 'session', ...result, at: Date.now() });
+        if (storeReplaced(result)) void pageReload.reload(); // a restore (sessionAdopt.ts): saves first, then reloads
         const loaded = open ? paneReads.readOf(open).loaded : null;
-        if (result.state === 'adopted' && !cancelled && open && loaded?.thread_id === open) {
+        if (result.state === 'adopted' && !cancelled && open && loaded?.thread_id === open && !loadLook.waiting(open)) {
           await inboxApi.seen(open, latestAgentSeq(loaded)).catch(() => {});
           void refreshList(false);
         }
@@ -1466,7 +1472,7 @@ function Inbox() {
       }
     };
     // Listen to the tabs' shared stream before the first read, so nothing passed on between the read and the subscription is lost (sharedEvents.ts).
-    prepareInboxEvents();
+    prepareInboxEvents(); waitPageSessionOn(firstList.current!.tried); // a press before the first list read waits for its page session
     let settingsAsked = settingsReadAtLoad();
     if (settingsAsked) void refreshSettings();
     let firstListTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1754,12 +1760,12 @@ function Inbox() {
     };
   }, [refreshList, refreshSnoozes, refreshPriority, refreshSettings, refreshThread, refreshDrafts, refreshCards, refreshDecisions, observeEvent, flushNotifications, setNotifyReach, windowReport, reportWindow, queryClient, takeRecordList]);
 
-  // The active pane opened a thread (panes/usePaneOpens.ts, scope.ts): record the look, and update its row in place.
+  // The active pane opened a thread (panes/usePaneOpens.ts, scope.ts): record the look (the page's own thread waits, loadLook.ts), and update its row in place.
   // While any thread is open the list holds still (settle.ts): the look
   // unbolds the row where it is and does not re-sort the list. Where the
   // thread covers the list, the list catches up now, out of sight, before the
   // look (so the row being opened keeps its place): Back shows it as left.
-  usePaneOpening(paneReads, panes, (threadId, opened) => {
+  usePaneOpening(paneReads, panes, (threadId, opened) => loadLook.open(threadId, () => {
     closing.current = null;
     // The thread opening settles as it now is too: an agent message the list
     // held there is the person's to read now, not news for "N new". Held,
@@ -1780,7 +1786,7 @@ function Inbox() {
       }
     })();
     trackLook(threadId, look);
-  });
+  }, (through) => lookPoster.post(threadId, through)));
 
   // When the list on screen catches up as the route changes (settle.ts). Another page or folder: the list there is
   // drawn as it is now. A thread opening, or replacing another: nothing moves (a slide still playing stops). The
@@ -1862,6 +1868,8 @@ function Inbox() {
       void loadUpdateDetails();
     }
   }, [route.page, refreshSettings, loadUpdateDetails]);
+  // Settings open on a read that got no answer: read again once the line is back, and its words go.
+  useAskAgain(route.page === 'settings' && settingsReadFailed ? 'settings' : null, () => inboxApi.settings(), () => void refreshSettings());
   // While Settings shows, General's and About's version rows follow the update control as it moves
   // (available, installing, failed, checking failing), not only what they read when Settings opened.
   // Only when the key changes: opening Settings already reads them (the effect above).
@@ -1908,8 +1916,9 @@ function Inbox() {
     // open is where the person was, so it has focus once the thread has drawn.
     if (to.file) {
       const mark = inputMark();
+      // The pane may still be arriving (its own chunk): it takes focus once drawn.
       setTimeout(() => {
-        if (!actedSince(mark) && !document.activeElement?.closest('[data-attachment-pane], .ib-side')) focusFirst(['[data-attachment-pane]']);
+        if (!actedSince(mark)) focusWhenDrawn(['[data-attachment-pane]'], undefined, (active) => !active?.closest('[data-attachment-pane], .ib-side'));
       }, 300);
     }
   };
@@ -1965,7 +1974,7 @@ function Inbox() {
         leaveFullRef.current();
         return;
       }
-      closeByPerson(now.guide ? { ...now, guide: null } : now.artifacts ? { ...now, artifacts: false } : { ...now, thread: null });
+      if (now.guide) closeLayer(now, { ...now, guide: null }); else closeByPerson(now.artifacts ? { ...now, artifacts: false } : { ...now, thread: null });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -2080,6 +2089,16 @@ function Inbox() {
     composeOpener.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setCompose(request);
   };
+  // A New message pressed while its part is on its way is done again after a reload onto a new build (newBuild.ts).
+  useEffect(() => {
+    if (!compose || ComposeDialog.part.isLoaded()) return;
+    return holdPress('compose', compose);
+  }, [compose]);
+  useEffect(() => {
+    const again = takePress<ComposeRequest>('compose');
+    if (again) openCompose(again);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the window starts
+  }, []);
   // A failed clone's Change the URL (E5, from its run line): New message with the URL in the folder menu's filter.
   useEffect(() => {
     const onClone = (event: Event) => {
@@ -2413,7 +2432,7 @@ function Inbox() {
     if (refreshSpinTimer.current) clearTimeout(refreshSpinTimer.current);
   }, []);
   const refreshNowRef = useRef<(scope: string | null, closeThread: boolean) => Promise<void>>(async () => {});
-  const [refreshInbox] = useState(() => refreshGate(nudgeInboxEvents, (scope: string | null, closeThread: boolean) => refreshNowRef.current(scope, closeThread)));
+  const [refreshInbox] = useState(() => refreshGate(() => (nudgeInboxEvents(), noteRefreshByPerson()), (scope: string | null, closeThread: boolean) => refreshNowRef.current(scope, closeThread)));
   const refreshInboxNow = async (scope: string | null, closeThread: boolean) => {
     const label = scope ? (projects.find((p) => p.id === scope)?.name ?? 'Project') : 'Inbox';
     // The brief signal plays whether or not anything changed: the icon turns once.
@@ -2494,8 +2513,8 @@ function Inbox() {
    * machine takes it, and says so, without the warning.
    */
   const showError = (cause: unknown) => showToast(errorToast(cause, 'The thread did not change.'));
-  // A pin of a linked machine's artifact held for it says so with the clock, as a held star does (artifactPins.ts).
-  useEffect(() => sayArtifactPinHeld(showError));
+  // A pin held for a linked machine says so with the clock, as a held star does; one refused is taken back and says why.
+  useEffect(() => { const held = sayArtifactPin((cause) => showToast(errorToast(cause, 'The pin did not change.', { gone: 'This file is no longer in its thread. The pin did not change.', plain: true }))); const marks = sayArtifactMarks((toast) => showToast(toast), (cause, words) => showToast(errorToast(cause, words?.fallback ?? 'The thread did not change.', { gone: words?.gone, plain: true }))); return () => (held(), marks()); });
   // A tray change the server refused (approval "inbox-reaction-tray"): already taken back on screen; the toast says why.
   useEffect(() => {
     onSavedReactionsFailed((cause) => showToast(errorToast(cause, 'Your saved emoji did not change.')));
@@ -3216,7 +3235,8 @@ function Inbox() {
   const refreshRef = useRef<(() => void) | null>(null);
   const appKeyAllowed = (event: KeyboardEvent, onTouchPhone = false) => appKeyAllowedOn(event, routeRef.current.page, onTouchPhone);
   /** Focus the first of `selectors` on screen once the page it is on has drawn (two frames: the route, then its layout). */
-  const focusSoon = (selectors: readonly string[]) => requestAnimationFrame(() => requestAnimationFrame(() => focusFirst(selectors)));
+  // A page a key opens may still be arriving (its own chunk): focus waits for it (focusWhenDrawn).
+  const focusSoon = (selectors: readonly string[]) => requestAnimationFrame(() => requestAnimationFrame(() => focusWhenDrawn(selectors)));
   /**
    * Focus on the list: the open thread's row, else the first row (G I, and the "Skip to the list" link). The list is
    * hidden under a thread in full screen: it comes back first, so its row can take focus.
@@ -3437,7 +3457,6 @@ function Inbox() {
       if (retry) clearTimeout(retry);
     };
   }, [whatsNewVersion, whatsNewRetry]);
-  const canEnableUsage = canOfferClaudeUsage(settings?.experimental?.accounts);
   const { toggleTool, toggleCookieHost, toggleBoard, toggleFloatDrafts, toggleMarkReadWarning, toggleSteps, toggleCodeReview, toggleFullInbox, toggleSystem, toggleChapterDiagrams, toggleScheduled, toggleDecisionMode, toggleExperimental, tailscaleBusy, toggleTailscale, deleteThread, deleteProject } =
     useSettingsSaves({ setSettings, setError: setSettingsError, refresh: refreshSettings, adoptStore, readStore, refreshList });
   const scheduledOn = useRoutinesRow(settings, settingsReadFailed);
@@ -3466,7 +3485,6 @@ function Inbox() {
       },
     },
   });
-  const faviconInUse = useInboxFavicon();
   useInboxBadges(mainSections, route.thread ?? null, latest);
   const { openQueue, decisionModeOn, decideInThread, decideQuestion, sittingDecisions, sittingRead, closeDecide, decisionsTouched } = useDecideSitting({ settings, decisions, setDecisions, decide, setDecide, decideOpener, decisionWatch, refreshDecisions, refreshList, route });
   const waitingAgents = usePlanRecovery(latestRows, machines.self, readAccounts, (lead) => showToast({ lead, icon: 'check', wrap: true, hidden: !!toastNow.current?.onUndo }, 6000));
@@ -3545,17 +3563,13 @@ function Inbox() {
   const idleArmedNow = settings && latest !== null && !firstRun && route.page === 'inbox' ? revealArmed(settings) : null;
   const pageIdle = useIdleClock({
     // The Sidebar tip (sidebarTip.ts) takes the idle moment too.
-    enabled: idleClockArmed(idleArmedNow, settings?.list_intro?.due === true && lineArms('list_intro')) || (idleArmedNow !== null && !phone && !sidebarTipSpent.current && sidebarTipDue(settings)),
+    enabled: idleClockArmed(idleArmedNow, settings?.list_intro?.due === true && lineArms('list_intro')) || (idleArmedNow !== null && ((!phone && !sidebarTipSpent.current && sidebarTipDue(settings)) || refreshTipDue(settings))),
     busy: () => revealHeldBack() || !listIntroClear,
   });
   // The list options' moment (approval "inbox-one-time-dialogs"): back on the list, no thread open, or the page idle.
   const listOptionsClear = listIntroClear && (!route.thread || pageIdle);
-  // The view choice before Rows (the owner's order, 2026-11-10): the Inbox arms it beside the Rows dialog (`reveal.ahead`,
-  // it never holds the line); while it is for this page's view (any but Agents, `viewChoiceWanted`), Rows waits for it.
-  // When it is not, Rows goes as before.
-  const groupingFirst = lineLatch?.listIntroDue === true && lineLatch.ahead.includes('view_choice') && viewChoiceWanted(readListView());
   const listIntroLoad: ListIntroLoad = {
-    due: listIntroAtLoad !== null && lineLatch?.listIntroDue === true && !groupingFirst,
+    due: listIntroAtLoad !== null && lineLatch?.listIntroDue === true,
     listLoaded: listIntroAtLoad !== null,
     firstRun: listIntroAtLoad?.firstRun ?? false,
     rows: listIntroAtLoad?.rows ?? 0,
@@ -3738,24 +3752,10 @@ function Inbox() {
     mayClaim: (pageAge) => personalAgentsBanner !== null && lineLatch !== null && !firstRun && pageAge >= REVEAL_TIMES.pageAgeMs,
     holds: () => true,
   });
-  // "Which view do you prefer?", registered with the line (reveals.ts `view_choice`; reveal.ts `useLineReveal`): armed
-  // while it is `reveal.next`, or in `reveal.ahead` (it goes at its own moment, ahead of the other offers), back on the
-  // list with no thread open or the page idle (any layout), on any view but Agents (`viewChoiceWanted`).
   const [listView, setListView] = useListView();
-  const listViewThread = route.page === 'inbox' ? (route.thread ?? null) : null;
-  const listViewReveal = useLineReveal({
-    id: 'view_choice',
-    due: lineLatch?.next === 'view_choice' || (lineLatch?.ahead.includes('view_choice') ?? false),
-    ...revealAt,
-    thread: listViewThread,
-    clear: viewChoiceRevealClear(listIntroClear, listViewThread, pageIdle),
-    leaveCounts: (_visit, _now, _row, next) => viewChoiceRevealLeaveCounts(next),
-    idle: pageIdle,
-    mayClaim: (pageAge) => viewChoiceRevealMayClaim({ listLoaded: lineLatch !== null, firstRun, view: listView }, pageAge),
-    holds: () => viewChoiceWanted(listView),
-  });
-  const listViewIntroOpen = listViewReveal.stage === 'open';
-  const listViewChoiceOpen = listViewIntroOpen && shown !== null;
+  const listFilterSource = { rows: listFilterRows, scoped: listFilterScoped, names: projectNames, filter: listFilterPicks, onChange: setListFilter, place: [route.project, route.machine, route.agent, route.tag].join('\n') };
+  // Simple list's two one-time dialogs (components/SimpleIntro.tsx): "You're on Simple list" and "A lot of threads?".
+  const simpleIntros = useSimpleIntros({ start: settings?.reveal?.list_start, latch: lineLatch, at: revealAt, idle: pageIdle, firstRun, phone, view: listView, setView: setListView, sections: latestSections, filter: listFilterSource });
   const { reveal: priorityReveal, dialog: priorityDialog } = usePriorityReveal({
     due: lineLatch?.next === 'priority',
     revealAt,
@@ -3772,19 +3772,11 @@ function Inbox() {
       go({ page: 'inbox', project: now.project ?? null, machine: now.machine, agent: now.agent, tag: now.tag, thread: threadId });
     },
   });
-  // The tab icon dialog ("Which favicon do you prefer?"; tabIconChoice.ts): an update-day dialog of the line, armed
-  // while it is `reveal.next`, 15 s into the page (the owner, 2026-11-10; reveal.ts `soonMayClaim`): no leave and no
-  // stillness, only Code review's guards (the page clear, nothing typed or open, no toast, settled).
+  // The 15 s dialogs' moment (reveal.ts `soonMayClaim`): no leave and no stillness, only Code review's guards (the page
+  // clear, nothing typed or open, no toast, settled).
   const soonClear = listIntroClear && updateDialog === null && !restarting;
-  const tabIconChoice = useTabIconChoice({
-    due: lineLatch?.next === 'tab_icon',
-    listLoaded: lineLatch !== null,
-    firstRun,
-    ...revealAt,
-    clear: soonClear,
-  });
-  // The "themes" dialog (approval "inbox-theme-chooser"; themeChooser.ts): right after the tab icon dialog in the line,
-  // for someone still on the default theme, armed while it is `reveal.next`, at the same 15 s moment.
+  // The "themes" dialog (approval "inbox-theme-chooser"; themeChooser.ts): first of the same-day group in the line,
+  // for someone still on the default theme, armed while it is `reveal.next`, 15 s into the page.
   const themeNow = useTheme();
   const pickTheme = useInboxThemePick();
   const themeChooser = useThemeChooser({
@@ -3799,7 +3791,7 @@ function Inbox() {
   // The "Star the repo" ask (approval "star-ask"): beside the line, never in its order (settings `reveal.aside`), at the
   // same calm moment (a thread read and left, 60 s into the page) while no other reveal is showing or claiming; its
   // claim runs the already-starred check, then the corner card shows.
-  const otherRevealActive = [snoozeIntro.stage, boardReveal.stage, broReveal.stage, agentRulesReveal.stage, routinesReveal.stage, workDecisionsReveal.stage, gridNoticeReveal.stage, personalAgentsReveal.stage, priorityReveal.stage, grillMeTipReveal.stage, listViewReveal.stage, tabIconChoice.stage, themeChooser.stage].some((stage) => stage === 'open' || stage === 'claimed');
+  const otherRevealActive = [snoozeIntro.stage, boardReveal.stage, broReveal.stage, agentRulesReveal.stage, routinesReveal.stage, workDecisionsReveal.stage, gridNoticeReveal.stage, personalAgentsReveal.stage, priorityReveal.stage, grillMeTipReveal.stage, themeChooser.stage].some((stage) => stage === 'open' || stage === 'claimed') || simpleIntros.busy;
   const starReveal = useStarReveal({
     due: lineLatch?.aside.includes('star') === true,
     listLoaded: lineLatch !== null,
@@ -3839,8 +3831,7 @@ function Inbox() {
   // The notification lines wait for it too, as for the other one-time dialogs, and stand down while it is due here.
   const linesFree =
     askLinesFree &&
-    // The list options and voice wait for their own moments (back on the list; a long reply sent): the lines wait for
-    // their answer only while that moment is here.
+    // The list options and voice wait for their own moments (back on the list; a long reply sent), only while that moment is here.
     (!listIntroWant || listIntroDecided || !listOptionsClear) &&
     listIntro !== 'open' &&
     listIntro !== 'claimed' &&
@@ -3859,10 +3850,7 @@ function Inbox() {
     grillMeTipReveal.stage !== 'claimed' &&
     starReveal.stage !== 'open' &&
     starReveal.stage !== 'claimed' &&
-    listViewReveal.stage !== 'open' &&
-    listViewReveal.stage !== 'claimed' &&
-    tabIconChoice.stage !== 'open' &&
-    tabIconChoice.stage !== 'claimed' &&
+    !simpleIntros.busy &&
     themeChooser.stage !== 'open' &&
     themeChooser.stage !== 'claimed';
   // Settings → Rows' "Your list" (approval "inbox-rows-settings-page"): the person's newest rows, whatever their group.
@@ -3965,13 +3953,10 @@ function Inbox() {
     };
   }, [firstRun, refreshAgents]);
   // ── The onboarding tour (approval "inbox-onboarding-tour") ──────────────
-  // A replay of a real thread from building Plannotator, drawn with the
-  // window's own list, thread and question card over the tour's fixture
-  // (tour/model.ts). Steps 1 to 9 never touch the person's store; step 10,
-  // "Make it yours", sets their theme and text size; step 11 is their own
-  // first-run screen. The person's Inbox stays loaded underneath
-  // and comes back as it was.
+  // A replay of a real thread from building Plannotator, drawn with the window's own list, thread and question card over the tour's fixture (tour/model.ts).
+  // Steps 1 to 9 never touch the person's store; step 10, "Make it yours", sets their theme and text size; step 11 is their own first-run screen. The person's Inbox stays loaded underneath and comes back as it was.
   const tourOn = route.page === 'tour';
+  const listNotice = useNoticeWithHeldTip(notice, useHeldTipHost(heldTipDue(settings) && !tourOn && !firstRun && lineLatch !== null, () => revealBlocked || lineBusy || !listIntroClear || revealHeldBack() || modalOpen() || (route.thread !== null && (phone || stack.thread || full)) || document.visibilityState === 'hidden')); // The line's one-time tip (app/heldTip.tsx), held back as every one-time thing is.
   // Ask AI, on in every Inbox but the tour's (off, this reads nothing and draws nothing), and
   // only once the settings say which this page is. A linked computer's thread's chat is there (askMachine.ts). Beside it, the canvas's reply.
   const [askReply, setAskReply] = useState<{ threadId: string; words: string } | null>(null), [canvasReply, setCanvasReply] = useState<import('./canvas/replyPart').CanvasReplyFor | null>(null);
@@ -4299,9 +4284,7 @@ function Inbox() {
   // Nothing is decided before the settings are read: they can come after the rows, and the line would stay away all load.
   const listLine = usePlacedListLine(listAsk && offerLinesFree && !inlineAsk ? 'ask' : notifications.slept && notifications.permission === 'granted' && offerLinesFree ? 'slept' : null, (line) => (line === 'ask' ? listAsk !== null && !inlineAsk : notifications.slept !== null && notifications.permission === 'granted'), settings !== null && latest && shown && route.page === 'inbox' ? `${shown.some((group) => group.threads.length > 0)}|${route.project}|${route.machine}|${route.agent}|${route.tag}` : null);
   // One of the line's dialogs is claimed or open now: the load arms nothing else meanwhile (`lineLatch`).
-  const stagesBusy = [voiceIntro.stage, snoozeIntro.stage, boardReveal.stage, broReveal.stage, agentRulesReveal.stage, routinesReveal.stage, workDecisionsReveal.stage, gridNoticeReveal.stage, personalAgentsReveal.stage, priorityReveal.stage, grillMeTipReveal.stage, listViewReveal.stage, tabIconChoice.stage, themeChooser.stage, starReveal.stage, codeReviewOffer.stage, reviewWelcome.stage].some(
-    (stage) => stage === 'claimed' || stage === 'open',
-  );
+  const stagesBusy = [voiceIntro.stage, snoozeIntro.stage, boardReveal.stage, broReveal.stage, agentRulesReveal.stage, routinesReveal.stage, workDecisionsReveal.stage, gridNoticeReveal.stage, personalAgentsReveal.stage, priorityReveal.stage, grillMeTipReveal.stage, themeChooser.stage, starReveal.stage, codeReviewOffer.stage, reviewWelcome.stage].some((stage) => stage === 'claimed' || stage === 'open') || simpleIntros.busy;
   useEffect(() => setLineStagesBusy(stagesBusy), [stagesBusy]);
   // The agent-note dialog's moment (approval "inbox-one-time-dialogs": day 0 is setup, one after another): once the
   // tour's screens are gone (the entry screen, its intro, the tour itself), and only when the Inbox's line says this
@@ -4424,9 +4407,8 @@ function Inbox() {
   const fromCard = route.page === 'inbox' && route.thread && route.card ? route.card : null;
   // The thread in full screen: only on a desktop thread beside the list (not a phone, a stacked window or a card's).
   const full = threadFull && route.page === 'inbox' && !!route.thread && !phone && !fromCard && !stack.thread;
-  // The Sidebar tip (sidebarTip.ts): once, beside the docked sidebar, at the reveals' calm moment. A desktop only.
-  // Outside the line, and behind it: never on a load where the star ask is armed or another reveal showed, is
-  // claiming or is open (it lets one that shares its moment go first, and stands down unclaimed).
+  // The Sidebar tip (sidebarTip.ts): once, beside the docked sidebar, at the reveals' calm moment, a desktop only. Outside the
+  // line, and behind it: never with the star ask armed or another reveal shown, claiming or open (it lets those go first).
   const sidebarDocked = !phone && route.page === 'inbox' && sidebarOpen && !fileOpen && !sidebarHeld && !full;
   const sidebarCustomizing = useSidebarCustomizerOpen();
   const sidebarTip = useSidebarTip({
@@ -4459,7 +4441,7 @@ function Inbox() {
   const backToCard = () =>
     close({ page: 'board', project: route.boardProject ?? null, initiative: route.boardInitiative ?? null, thread: null, board: route.board ?? 'lanes', card: fromCard });
   const guideMessage = route.guide && thread && thread.thread_id === route.thread ? (thread.messages.find((m) => m.id === route.guide && m.guide) ?? null) : null;
-  useCoveredMarks(rootRef, !!guideMessage, ':scope > .ib-shell');
+  useShellCover(rootRef, !!guideMessage, phone && (searchOpen || !!compose || (decisionModeOn && !!decide && !decide.tucked)));
   // The review is at the place the address named: the address lets it go, so a reload opens it at the top.
   const landGuide = () => {
     const now = routeRef.current;
@@ -4482,7 +4464,7 @@ function Inbox() {
     route.page === 'inbox'
       ? fileOpen
         ? 'file'
-        : route.thread && (threadReady || chatPage || awayWait)
+        : route.thread && (threadReady || chatPage || awayWait || isInboxLaterId(route.thread)) // A scheduled New message's page (compose/LaterThread.tsx) reads no thread.
           ? 'thread'
           : 'list'
       : route.page;
@@ -5125,14 +5107,14 @@ function Inbox() {
     // The Artifacts wall (approval "inbox-artifact-stars"): a tile opens its file or guided review in its thread; Back comes here.
     main = (
       <ArtifactsWall
-        pinned={route.pinned === true}
+        pinned={route.pinned === true} shelf={route.shelf}
         onPinned={(pinned) => writeRoute({ page: 'artifacts', project: null, thread: null, pinned }, { replace: true })}
         onOpen={(row) => go(wallRowRoute(row))}
         phone={phone}
       />
     );
   } else if (route.page === 'accounts') {
-    main = <AccountsPage phone={phone} threads={windowRows} adding={settings?.experimental?.accounts?.on === true} enable={canEnableUsage ? () => toggleExperimental(true, 'accounts') : undefined} error={settingsError} />;
+    main = <AccountsPage phone={phone} threads={windowRows} />;
   } else if (route.page === 'drafts') {
     main = (
       <DraftsPage
@@ -5196,7 +5178,7 @@ function Inbox() {
           titleNote={filterTag && listSections ? tagListSummary(listSections.flatMap((section) => section.threads)) : null}
           path={filterProject ? tildePath(filterProject.root, settings?.home) : null}
           sections={listSections ?? filterShown(listShown ?? shown)}
-          listFilter={{ rows: listFilterRows, scoped: listFilterScoped, names: projectNames, filter: listFilterPicks, onChange: setListFilter, place: [route.project, route.machine, route.agent, route.tag].join('\n') }}
+          listFilter={listFilterSource}
           sort={listSortShown}
           filtered={filterProject !== null}
           projectNames={projectNames}
@@ -5212,7 +5194,7 @@ function Inbox() {
           archived={archivedHost}
           selectedThreadId={route.thread}
           lit={lit}
-          notice={notice}
+          notice={listNotice}
           covered={route.thread !== null && (phone || stack.thread || full)}
           unseenNew={unseenNew}
           onGoNew={goToNew}
@@ -5331,6 +5313,7 @@ function Inbox() {
     },
   );
 
+  const tourComposeOpen = tourOn && tourFixture && tourTransport && tourState.compose === 'open';
   return (
     <NativeDiagramProvider>
     <WaitingAgents.Provider value={waitingAgents}>
@@ -5350,6 +5333,7 @@ function Inbox() {
       data-stack={!tourOn && (stack.thread || stack.file) ? [stack.thread && 'thread', stack.file && 'file'].filter(Boolean).join(' ') : undefined}
       // The thread in full screen: the list is hidden under it (inbox.css), not taken off the page.
       data-thread-full={full ? '' : undefined}
+      data-steps-covered={phone && (searchOpen || compose || tourComposeOpen) ? '' : undefined}
       data-tour={tourOn ? String(tourState.step) : undefined}
     >
       {/* The sidebar's Customize panel (approval "inbox-sidebar-customize"): one for the window, beside the sidebar or, on a phone, a bottom sheet. */}
@@ -5437,7 +5421,7 @@ function Inbox() {
             }
             // The Agents section (approval "inbox-agents-section"): an agent filters the list to its threads, as a machine does (a second click shows
             // everything again); Add agent is New message with a new session chosen (plain New message where nothing can start here); Add machine, Settings → Machines.
-            agentRows={windowRows} canEnableUsage={canEnableUsage}
+            agentRows={windowRows}
             // Picked: its list, as a machine's (no thread open). Cleared: everything, the thread on screen kept.
             onAgentFilter={(agentId) =>
               agentId
@@ -5509,7 +5493,7 @@ function Inbox() {
           {!listPage && main}
           {(listPage || keepList) && <ListReturn list={listPage ? main : null} />}
           {(drawPanes || windowPanes.coordinator) && <ThreadPanes windowPanes={windowPanes} held={openHeld} host={{
-            route, routeRef, chatPage, rowsPending: reviewRowsPending, paneReads, outbox, dismissOutbox,
+            route, routeRef, chatPage, review: { rows: latestRows, subscribeQuestions, summary: decisionQueue?.items }, rowsPending: reviewRowsPending, paneReads, outbox, dismissOutbox,
             phone, stack, full, fromCard, fileOpen, staleNotice, reconnectLine, notifyAgainIn: notifyAgain ? notifyAgainThread : null, notifications,
             soundOn: sound.settings.enabled, settings, saveTour, go, leave, close, openCompose, pullReviewOf, reviewView, pullsShown, stepsBus,
             boardEnabled, cards, backToCard, openThreadRow, rowOf: (id) => latestRows.get(id) ?? null, snoozeBack, refreshThread, refreshList, shown,
@@ -5681,37 +5665,8 @@ function Inbox() {
       )}
       {/* The launch dialog, ahead of every other one-time dialog but after the welcome to the code review Inbox (on its load, only once the line's gap after it has passed), and the "Update Claude Code" alert (startDialogs.tsx). */}
       <InboxStartDialogs ready={latest !== null && !firstRun && !tourOn && soonClear} launchDue={settings?.reveal?.launch === true} launchMay={reviewWelcome.launchMay} heldBack={oneTimeHeldBack} agents={agents} rereadAgents={refreshAgents} plannotatorVersion={latest?.version ?? settings?.version} />
-      {sidebarTip.stage === 'open' && <SidebarTipCard gone={!sidebarDocked || !listIntroClear || sidebarCustomizing} onSay={say} onLeave={sidebarTip.close} />}
-      {listViewChoiceOpen && (
-        <ListViewIntro
-          phone={phone}
-          current={listView}
-          onPick={(view) => {
-            // The ⋮ menu's own setter: the list switches at once, remembered in this browser.
-            setListView(view);
-            listViewReveal.close();
-          }}
-          onDismiss={() => {
-            // Escape or a click outside: the view stays; Not now for the line (the next dialog waits three days).
-            void inboxApi.revealNotNow('view_choice');
-            listViewReveal.close();
-          }}
-        />
-      )}
-      {tabIconChoice.stage === 'open' && (
-        <TabIconChoice
-          phone={phone}
-          current={faviconInUse ?? 'glass'}
-          title={document.title}
-          onUse={(style) => {
-            // Settings' own save (config.json `favicon`): plan review, code review and annotate show it at their next load.
-            void chooseFavicon(style);
-            tabIconChoice.close();
-          }}
-          // Escape or a click outside: the tab's own icon is back (the dialog put it back), nothing saved. Final.
-          onDismiss={tabIconChoice.close}
-        />
-      )}
+      {sidebarTip.stage === 'open' && <SidebarTipCard gone={!sidebarDocked || !listIntroClear || sidebarCustomizing} onSay={say} onLeave={sidebarTip.close} />}{/* The Refresh tip (app/refreshTip.ts): once, at the Inbox control, after the Sidebar tip. */}<RefreshTip due={!tourOn && refreshTipDue(settings) && lineLatch !== null && !lineLatch.aside.includes('star')} blocked={revealBlocked || otherRevealActive || starReveal.stage === 'open' || starReveal.stage === 'claimed' || sidebarTipBusy || sidebarCustomizing} inboxList={route.page === 'inbox' && !route.project && !route.machine && !route.agent && !route.tag && !fileOpen && !full} sidebar={sidebarDocked} phone={phone} listLoaded={lineLatch !== null} firstRun={firstRun} thread={route.page === 'inbox' ? (route.thread ?? null) : null} rows={snoozeIntroRows} clear={listIntroClear} place={`${route.thread}|${route.project}|${route.machine}`} heldBack={revealHeldBack} toast={toast !== null} idle={pageIdle} onSay={say} />
+      {simpleIntros.dialog}
       {themeChooser.stage === 'open' && (
         <ThemeChooser
           inUse={{ light: themeNow.lightTheme, dark: themeNow.darkTheme, mode: themeNow.mode }}
@@ -5814,7 +5769,7 @@ function Inbox() {
           />
         </div>
       )}
-      {tourOn && tourFixture && tourTransport && tourState.compose === 'open' && (
+      {tourComposeOpen && (
         <ComposeDialog
           request={{ body: tourComposeBody(tourFixture) }}
           phone={phone}
@@ -5988,11 +5943,11 @@ function Inbox() {
           subscribeQuestions={subscribeQuestions}
           onLeft={setDecideLeft}
           onTuck={(threadId, fileId, question) => tuckDecide({ setDecide, routeRef, decideLanding, searchLanding }, threadId, fileId, question)}
-          onAway={decideAway(showToast)}
+          onAway={decideAway(showToast)} onSent={decideSent(showToast, setDecide, decide, refreshDecisions)}
           onClose={closeDecide}
         />
       )}
-      {decisionModeOn && decide?.tucked && !(phone && (fileOpen || route.guide)) && <DecisionPill phone={phone} left={decideLeft} thread={route.page === 'inbox' && route.thread === decide.thread ? null : decide.title} onResume={() => setDecide((current) => (current ? { ...current, tucked: false } : current))} />}
+      {decisionModeOn && decide?.tucked && !decide.viewer && !(phone && (fileOpen || route.guide)) && <DecisionPill phone={phone} left={decideLeft} thread={route.page === 'inbox' && route.thread === decide.thread ? null : decide.title} onResume={() => setDecide((current) => (current ? { ...current, tucked: false } : current))} />}
       <div className="ib-sr" aria-live="polite" data-inbox-live="">
         {said}
       </div>
@@ -6008,7 +5963,7 @@ function Inbox() {
           // From the route as it is now (a verdict lands after the person moved on): only while it still shows this review.
           onBack={() => {
             const now = routeRef.current;
-            if (now.guide === guideMessage.id) close({ ...now, guide: null });
+            if (now.guide === guideMessage.id) closeLayer(now, { ...now, guide: null });
           }}
           onClose={() => closeByPerson({ ...route, thread: null, guide: null })}
           onSent={afterWrite}

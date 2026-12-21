@@ -9,7 +9,7 @@
  * Test-only. Shared by the "every read" test and the size budget, so both run against any record log.
  */
 import type { InboxAttachment, InboxAuthor, InboxProject, InboxQuestion } from "@plannotator/core/inbox-types";
-import { parseInboxThreadPullRefs } from "@plannotator/core/inbox-types";
+import { parseInboxThreadPullRefs, isAgentAuthor } from "@plannotator/core/inbox-types";
 import { InboxError } from "../schema";
 import { InboxStore } from "../store";
 import type { InboxLogFactory } from "./log";
@@ -62,6 +62,8 @@ export interface InboxWorldOptions {
   log?: InboxLogFactory;
   /** Leave out the steps that rewrite or delete (the size budget only grows a store). */
   growOnly?: boolean;
+  /** Told the store as soon as it is open, before the first step. */
+  onOpen?: (store: InboxStore) => void;
 }
 
 export function writeInboxWorld(options: InboxWorldOptions): InboxWorld {
@@ -71,6 +73,7 @@ export function writeInboxWorld(options: InboxWorldOptions): InboxWorld {
   let clock = Date.parse("2026-10-01T09:00:00.000Z");
   const now = () => new Date(clock);
   const store = InboxStore.open(options.dataDir, { now, log: options.log });
+  options.onOpen?.(store);
   const projects = ["web", "api", "billing"].map((name) => store.ensureProject({ name, root: `/work/${name}` }));
   const roots: string[] = [];
   /** Threads the person started, with the session each went to. */
@@ -170,8 +173,8 @@ export function writeInboxWorld(options: InboxWorldOptions): InboxWorld {
     const id = pick(agentMessages);
     const q = openQuestions(id).find((x) => x.kind !== "action");
     const message = store.message(id);
-    if (!q || !message || message.author.kind !== "agent") return;
-    const sent = store.sendMessage({ project_id: message.project_id, author: message.author, body: `${words(5)}\n\n${questionBlock(n++)}`, reply_to: id, supersedes: [`${id}/${q.key}`] });
+    if (!q || !message || !isAgentAuthor(message.author)) return;
+    const sent = store.sendMessage({ project_id: message.project_id, author: message.author, body: `${words(5)}\n\n${questionBlock(n++)}`, reply_to: id, supersedes: [`${id}/${q.key}${q.state === "picked" ? `@${q.revision}` : ""}`] });
     agentMessages.push(sent.message.id);
   };
 

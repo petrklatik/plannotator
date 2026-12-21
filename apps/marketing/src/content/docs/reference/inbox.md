@@ -4,6 +4,7 @@ description: "The Plannotator Inbox: one local window where agents leave message
 sidebar:
   order: 35
 section: "Reference"
+ogImage: "https://plannotator.ai/assets/inbox/inbox-og.jpg"
 ---
 
 The Plannotator Inbox is one local window per machine. Agents leave messages for you there: questions you answer with a click, files to read and annotate, and guided reviews of their changes. You answer when you can, and nothing holds an agent session open while you do. When you press **Send**, the reply goes back to the session that asked. With Claude Code, Pi, OpenCode 2, DeepSeek Harness, Cline, OpenClaw and Hermes Agent (through Plannotator's plugins), Codex 0.149 or later, Qwen Code 0.24 or later on macOS and Linux, Claude threads in T3 Code, and Antigravity, it arrives as a new turn once the session is idle. Any other agent reads it later with `read_thread`.
@@ -298,7 +299,7 @@ The setting is read when a session starts and never during one, because a change
 
 Once you have run the Inbox on this computer, a session that has the tool also gets one line, so the agent knows when the Inbox is the right place:
 
-> Plannotator Inbox is on: when you finish long work, or need a decision that is truly the person's, send it with plannotator_inbox send_message (each decision as a `:::question` block) and keep going. When your recommendation is clear and can be undone, act on it and say so in a line that starts `Decided:`. Ask what turns on their taste, intent, money or risk, what is sent or published in their name, and what can't be undone; never ask whether to merge or ship what they approved. Say which request of theirs a question comes from; if there is none, don't ask unless money, data or something permanent is at risk. Say in one line what you left undone. Be proactive about Inbox updates and replies the person would want. Don't withhold important updates or decisions or batch them for later, but be succinct and high level: their attention is limited, so optimize for it. Keep the checklist (steps) current. One thread per work stream, unless the person says otherwise. When the person tells you how they want something handled from now on, or keeps answering the same kind of question the same way, save it as one of their rules with add_rule, then act on it instead of asking. Their reply comes back here. A decision in the Inbox stays there: when the person writes here, say what waits and link its thread, but never also ask it in the chat with a blocking question tool (AskUserQuestion or similar). Run `plannotator inbox --help` for how it works.
+> Plannotator Inbox is on: when you finish long work, or need a decision that is truly the person's, send it with plannotator_inbox send_message (each decision as a `:::question` block) and keep going. When your recommendation is clear and can be undone, act on it and say so in a line that starts `Decided:`. Ask what turns on their taste, intent, money or risk, what is sent or published in their name, and what can't be undone; never ask whether to merge or ship what they approved. Say which request of theirs a question comes from; if there is none, don't ask unless money, data or something permanent is at risk. Say in one line what you left undone. Be proactive about Inbox updates and replies the person would want. Don't withhold important updates or decisions or batch them for later, but be succinct and high level: their attention is limited, so optimize for it. Keep the checklist (steps) current. About a screen? Put its pictures in the block: one per choice and Today at most once; Where/Before/After only for one small yes-or-no change. One thread per work stream, unless the person says otherwise. When the person tells you how they want something handled from now on, or keeps answering the same kind of question the same way, save it as one of their rules with add_rule, then act on it instead of asking. Their reply comes back here. A decision in the Inbox stays there: when the person writes here, say what waits and link its thread, but never also ask it in the chat with a blocking question tool (AskUserQuestion or similar). Run `plannotator inbox --help` for how it works.
 
 Where it goes:
 
@@ -384,7 +385,7 @@ No tool answers, approves or sends anything for you.
 
 ## Cloud agents
 
-An agent that runs somewhere else: a Claude Code routine, Grok Bot, Muse, a Hermes Agent or OpenClaw server, Devin, or any agent with a webhook (Other). It posts to this Inbox and reads your replies. Each one posts under its own name and can read and write across this Inbox.
+An agent that runs somewhere else: a Claude Code routine, Grok Bot, Muse, a Hermes Agent or OpenClaw server, Devin, Capy, Manus, or any agent with a webhook (Other). It posts to this Inbox and reads your replies. Each one posts under its own name and can read and write across this Inbox.
 
 To pair one, open **Settings → Cloud agents** and press **Pair a cloud agent**. Pick its kind and a name, then send it the message Plannotator shows you. It sets itself up. A Claude Code routine gets three short pieces for its settings instead.
 
@@ -392,7 +393,7 @@ To pair one, open **Settings → Cloud agents** and press **Pair a cloud agent**
 - **It hears back when you reply.** With a wake address, your computer starts it within a minute of your reply. Without one, it reads your reply when it next checks. A wake goes straight from your computer to the agent's own service, such as Anthropic for a Claude Code routine or xAI for Grok Bot, and carries your reply's words there. It does not pass through the relay.
 - **Settings has no Cloud agents** until this computer has reached the relay. Check that the computer is online and open Settings again.
 
-Grok Bot, Muse by Meta and Devin have their own setup pages: [Grok Bot](/inbox/agents/grok-bot/), [Muse by Meta](/inbox/agents/muse/) and [Devin](/inbox/agents/devin/). For any other agent, [Any cloud agent](/inbox/agents/any-cloud-agent/) shows the wake request your webhook gets.
+Grok Bot, Muse by Meta, Devin, Capy and Manus have their own setup pages: [Grok Bot](/inbox/agents/grok-bot/), [Muse by Meta](/inbox/agents/muse/), [Devin](/inbox/agents/devin/), [Capy](/inbox/agents/capy/) and [Manus](/inbox/agents/manus/). For any other agent, [Any cloud agent](/inbox/agents/any-cloud-agent/) shows the wake request your webhook gets.
 
 ## Over your tailnet
 

@@ -19,16 +19,15 @@ import { createRoot, type Root } from 'react-dom/client';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { InboxListSection } from '@plannotator/core/inbox-types';
 
 import { NO_BROWSER } from '../../tests/helpers/no-browser';
 import { expectFocusOn } from '../../tests/helpers/focus';
+import { SERVER_SCRIPT } from '../../tests/helpers/inbox-dom-server-script';
 
 const hasDom = typeof document !== 'undefined';
 const { InboxApp } = (hasDom ? await import('./App') : {}) as typeof import('./App');
-
-const SERVER_SCRIPT = resolve(import.meta.dir, '../../tests/helpers/inbox-dom-server.ts');
 
 let child: ReturnType<typeof Bun.spawn> | null = null;
 let port = 0;
@@ -372,7 +371,7 @@ test.skipIf(!hasDom)('a plain New message opens with To empty and focus on To; S
   await until(() => dialog() === null, 'draft deleted');
 
   // The palette's "Message <host> in <project>": To names that session.
-  act(() => (el.querySelector('.ib-sp-entry') as HTMLButtonElement).click());
+  act(() => (el.querySelector('[data-open-search]') as HTMLButtonElement).click());
   await until(() => document.querySelector('dialog[data-search-palette]') !== null, 'the palette');
   const input = document.querySelector('dialog[data-search-palette] input') as HTMLInputElement;
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
@@ -455,7 +454,7 @@ async function threadIdOf(subject: string): Promise<string> {
 // inbox list at all."): with a thread open the held list took no new row, so
 // the thread the person had just started was nowhere in the list until they
 // closed the thread they were reading.
-test.skipIf(!hasDom)('Send with a thread open: the new thread is in Sent at once, "To Claude Code", and the rows on screen keep their places', async () => {
+test.skipIf(!hasDom)('Send with a thread open: the new thread is in Sent at once, without "To Claude Code" (its icon says it), and the rows on screen keep their places', async () => {
   await poll('ses_sent_open', 'claude-code', projects[0]!);
   const el = await renderApp(`#thread=${seeded!.waiting}`);
   await until(() => el.querySelector('section.ib-pane') !== null && el.querySelector('.ib-listcol .ib-lbody [data-thread-id]') !== null, 'the thread and the list');
@@ -468,7 +467,7 @@ test.skipIf(!hasDom)('Send with a thread open: the new thread is in Sent at once
   const id = await threadIdOf('Look at the flaky upload test while I read this');
   await until(() => (rowsOnScreen(el).sent ?? []).includes(id), 'the new row in Sent');
   const row = el.querySelector<HTMLElement>(`.ib-listcol .ib-lbody [data-thread-id="${id}"]`)!;
-  expect(row.textContent).toContain('To Claude Code');
+  expect(row.textContent).not.toContain('To Claude Code');
   // The thread being read stays open, and every other row is where it was.
   expect(el.querySelector('section.ib-pane')).not.toBeNull();
   const after = rowsOnScreen(el);

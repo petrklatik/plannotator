@@ -24,6 +24,8 @@ import { createInboxLaunch } from "./inbox-launch";
 import { CODEX_SIGNED_OUT, codexAlsoFolders, codexLoginStatusSignedOut, codexSpawnEnv, codexTrustOverride, codexTurnErrorNote, codexWritesTrust } from "./inbox-launch-codex";
 import { agentFailed, agentStopped } from "./inbox-coordinator-stop";
 import { launchNoteText } from "./inbox-launch-host";
+import { realProcessTimeout } from "../../tests/helpers/real-process-timeout";
+realProcessTimeout();
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -100,7 +102,7 @@ function setup(options: { state?: FakeCodexLaunchState; config?: string | null; 
     store,
     environment: createAgentEnvironmentFor({ platform: process.platform, homeDir: home, env: { HOME: home, PATH: path } }),
     commandOf: (item) => ({ type: item.reply_to ? "reply" : "message", id: item.id, thread_id: item.thread_id, reply_to: item.reply_to ?? null, subject: item.subject ?? null, body: item.body, url: `http://127.0.0.1/#${item.thread_id}` }),
-    deliver: (session, text, item) => launch.deliver("codex", session, text, item),
+    deliver: (session, text, item, how) => launch.deliver("codex", session, text, item, how),
     launched: (session) => launch.launched("codex", session),
     extraClis: [],
     log: () => {},
@@ -241,10 +243,11 @@ describe("Codex through the launch engine, against the fake codex", () => {
     const thread = await until("the thread", () => t.store.message(root.id)!.launch!.session_ref);
     await until("working", async () => (await t.launch.runOf(root.id))?.state === "working");
 
-    // While the slow turn runs, a reply goes in too (Codex runs it after the running one).
+    // While the slow turn runs, a reply goes in too: Codex holds it until the running one ends, so it is not delivered yet.
     const one = t.store.sendReply(root.id, { words: "Also check the tests.", idempotency_key: "reply-1" }).reply!;
     await until("the reply went in as a turn", () => t.fake.turnTexts().some((text) => text.includes("Also check the tests.")));
-    await until("the reply marked delivered", () => t.store.message(one.id)!.delivery);
+    await Bun.sleep(300);
+    expect(t.store.message(one.id)!.delivery ?? null).toBeNull();
     expect(t.fake.starts()).toHaveLength(1);
 
     const stopped = await t.stopRoute(t.store.message(root.id)!.launch!.id);
@@ -260,6 +263,10 @@ describe("Codex through the launch engine, against the fake codex", () => {
     await until("it resumed the thread", () => t.fake.rpc("thread/resume").some((call) => call.pid === again.pid && call.params.threadId === thread));
     await until("the new reply went in on it", () => t.fake.rpc("turn/start").some((call) => call.pid === again.pid && JSON.stringify(call.params.input).includes("Please go on.")));
     expect(t.fake.rpc("thread/start")).toHaveLength(1);
+    // The Stop's interrupt dropped the held reply before it ran: it goes in on the new app-server too, once.
+    await until("the held reply went in on it", () => t.fake.rpc("turn/start").some((call) => call.pid === again.pid && JSON.stringify(call.params.input).includes("Also check the tests.")));
+    await until("the held reply delivered", () => t.store.message(one.id)!.delivery);
+    expect(t.fake.began().filter((turn) => turn.text.includes("Also check the tests."))).toHaveLength(1);
   }, 30_000);
 
   test("liveness: its own items move last_output_at, the person's echoed words do not; a turn that says nothing keeps it old while its start moves", async () => {
@@ -692,6 +699,23 @@ describe("Codex through the launch engine, against the fake codex", () => {
       await until("the second turn", () => (t.launch.sweep(true), t.fake.turnTexts().length === 2));
       expect(t.store.message(t.root.id)!.launch!.full_permissions).toBeUndefined();
     });
+  });
+
+  test("Open in Terminal from another computer or a phone never takes a Codex session from the Inbox: refused, and its process goes on", async () => {
+    const t = setup();
+    const osascript = join(t.fake.bin, "osascript");
+    writeFileSync(osascript, `#!/bin/sh\ntouch '${osascript}.ran'\n`);
+    chmodSync(osascript, 0o755);
+    const root = await t.send("Plan the move.");
+    await until("the first turn over", async () => (t.launch.sweep(true), t.fake.turnTexts().length === 1 && (await t.launch.runOf(root.id)) === null));
+    const path = `/api/inbox/launch/${root.launch!.id}/open`;
+    const press = (via: string, door: { platform: string; window: boolean } | null) =>
+      t.launch.route(new Request(`http://127.0.0.1${path}`, { method: "POST", headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1", Host: "127.0.0.1" }, body: JSON.stringify({ serverSession: "srv" }) }), path, via, door);
+    for (const answer of [await press("tailnet", null), await press("local", { platform: "machine", window: true })]) {
+      expect([answer!.status, ((await answer!.json()) as { code: string }).code]).toEqual([403, "owner_only"]);
+    }
+    expect(existsSync(`${osascript}.ran`)).toBe(false);
+    expect(t.fake.alive(t.fake.starts().at(-1)!.pid)).toBe(true);
   });
 
   test("a reply written just after Open in Terminal, while Codex still ends, goes on here without another word", async () => {

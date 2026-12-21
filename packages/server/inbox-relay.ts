@@ -2,8 +2,8 @@
  * Plannotator Inbox: the relay, the Inbox's side (adr/implementation/inbox-mobile.md,
  * section 4; mobile plan step R1).
  *
- * The relay (`apps/relay`, a Cloudflare Worker with one Durable Object per
- * mailbox) holds only what it cannot read. This module:
+ * The relay (a Cloudflare Worker with one Durable Object per mailbox, run by
+ * Plannotator; its code is private) holds only what it cannot read. This module:
  *
  *  - makes the Inbox's mailbox at the first pairing and keeps it in
  *    `inbox/relay.json` (0600): `{ v: 1, url, mailbox_id, secret }`, the
@@ -38,10 +38,11 @@
  * (exchange 7.29); the Inbox never sees it.
  *
  * The relay is `https://relay.plannotator.ai` unless `PLANNOTATOR_RELAY_URL`
- * names another (a `wrangler dev` relay in a proof). A mailbox, once made,
+ * names another (a local relay in a proof). A mailbox, once made,
  * stays at the URL relay.json names.
  */
 
+import { isAgentAuthor } from "@plannotator/core/inbox-types";
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -622,10 +623,10 @@ export function createInboxRelay(context: InboxRelayContext) {
         pass: for (;;) {
           const from = sent.get(deviceId);
           if (from === undefined) return;
-          const lines = store.changesSince(from);
-          if (lines.length === 0) break;
           let reached = from;
-          for (const line of lines) {
+          let any = false;
+          for (const line of store.eachChangeSince(from)) {
+            any = true;
             if (!devices.get(deviceId)?.carriage) return;
             const frame = await recordFrame(deviceId, line, reached, key);
             // A carriage frame moved the cursor meanwhile: start again from it.
@@ -634,6 +635,7 @@ export function createInboxRelay(context: InboxRelayContext) {
             reached = line.seq;
             sent.set(deviceId, reached);
           }
+          if (!any) break;
         }
       } while (again.has(deviceId));
     } finally {
@@ -945,7 +947,7 @@ export function createInboxRelay(context: InboxRelayContext) {
     const messages = store.thread(threadId)?.messages ?? [];
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i]!;
-      if (message.author.kind !== "agent" || !store.questionsOf(message.id).some((q) => q.state === "open")) continue;
+      if (!isAgentAuthor(message.author) || !store.questionsOf(message.id).some((q) => q.state === "open")) continue;
       void pushFor(message.id);
       return;
     }
@@ -1070,7 +1072,7 @@ export function createInboxRelay(context: InboxRelayContext) {
         if (context.agents && mailbox) for (const id of context.agents.signalsFor(line)) void signal(id);
         // A message's first line, by seq (a later line for it can share its millisecond). Its questions are written in the same turn, so they are read after it (as is a permission prompt's end of a snooze).
         // A held alert (do-it.ts) pushes by the line that lets it go.
-        if (line.kind !== "message" || line.record.author.kind !== "agent" || !store.alertsOn(line)) return;
+        if (line.kind !== "message" || !isAgentAuthor(line.record.author) || !store.alertsOn(line)) return;
         const id = line.record.id;
         queueMicrotask(() => void pushFor(id));
       });
